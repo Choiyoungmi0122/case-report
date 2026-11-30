@@ -35,6 +35,7 @@ import {
 import { parseTimelineWorkbook } from '../timelineImport/parser';
 import { buildEvidenceCardsFromTimelineEvents, integrateImportedTimelineIntoDrafts } from '../timelineImport/integration';
 import { summarizeError } from '../utils/errorSummary';
+import { collectVisitDates } from '../utils/visitDates';
 import { buildContentDispositionHeader } from '../utils/unicode';
 import { normalizeQuestionComparisonKey, normalizeQuestionText } from '../questions/questionTemplates';
 import { getTerminologyRuntime as getTerminologyRuntimeForSet, getWriteTerminologyRuntime } from '../rag/runtime';
@@ -49,7 +50,6 @@ import {
   runFinalManuscriptCompose,
   getModelForChain
 } from '../llm/chains';
-import { chain7SystemPrompt } from '../llm/prompts/chain7_final';
 import {
   buildGenerationMetadata,
   DEFAULT_SCAFFOLD_VERSION,
@@ -60,6 +60,8 @@ import {
   STUDY_SCAFFOLD_V2_VERSION
 } from '../config/researchMetadata';
 import { promptKeyFor, promptMeta } from '../llm/promptRegistry';
+import { isCareItemChecklistEnabled, runCareItemChecklist } from '../llm/careItemChecklist';
+import { collectAskedQna } from '../questions/writeQuestionFilters';
 import { getRelevantEvidence } from '../llm/evidenceScope';
 import {
   buildQuestionStateCacheEntries,
@@ -1214,7 +1216,9 @@ export async function reprocessCaseFromStoredTerms(params: {
           keepDates: Boolean((params.caseData as any).studyWrite),
           // 실험용 Write 기록은 참여자가 이름을 지우고 올린다. 성씨 모양만으로 가리면
           // 약재·일반 단어가 지워지므로 표지가 분명한 이름 규칙만 쓴다 (사용자 결정 2026-10-11)
-          anonymizedRecord: Boolean((params.caseData as any).studyWrite)
+          anonymizedRecord: Boolean((params.caseData as any).studyWrite),
+          // 일반 Write 만: 문장 뒤 괄호 덧말("(배우자 진술)")을 앞 절에 붙인다. Scaffold·실험용 Write 의 절 나누기는 그대로다.
+          attachParentheticals: promptSetForCase(params.caseData) === 'write'
         })
   );
 
@@ -1908,8 +1912,12 @@ async function runFinalComposeJob(params: {
         composeOutboundContext
       );
 
+      const composePromptSet = promptSetForCase(baseCase);
       const finalDraft = await runFinalManuscriptCompose({
-        sectionDrafts: await deidentifyDraftsForOutbound(sectionDrafts, composeOutboundContext),
+        // 일반 Write: 초안에 쓴 방문 날짜는 가리지 않는다. 가리면 최종 원고 타임라인에 "(일자 비식별)"로 나온다.
+        sectionDrafts: await deidentifyDraftsForOutbound(sectionDrafts, composeOutboundContext, {
+          keepVisitDates: composePromptSet === 'write' ? collectVisitDates(evidenceCards) : []
+        }),
         evidenceCards,
         qnaHistoryBySection: await deidentifyQnaMapForOutbound(
           qnaHistoryBySection,
@@ -1917,18 +1925,19 @@ async function runFinalComposeJob(params: {
         ),
         contributionAnswers: outboundContributionAnswers as Array<{ question: string; answer: string }>
       }, {
+        promptSet: composePromptSet,
         onUsage: (usage) => {
           chain7Usage = usage;
         }
       });
-      const chain7Meta = promptMeta('CHAIN7');
+      const chain7Meta = promptMeta(promptKeyFor('CHAIN7', composePromptSet));
       (finalDraft as any).generationMetadata = buildGenerationMetadata({
         chainName: 'CHAIN7',
         provider: 'openai',
         model: chain7Meta.model,
         actualModelVersion: chain7Meta.model,
         inputHash: jobInputHash,
-        promptHash: hashPromptParts([chain7SystemPrompt, jobInputHash]),
+        promptHash: hashPromptParts([chainPrompts(composePromptSet).chain7.system, jobInputHash]),
         promptTemplateHash: chain7Meta.promptTemplateHash,
         promptVersion: chain7Meta.promptVersion,
         temperature: 0,
@@ -1956,6 +1965,47 @@ async function runFinalComposeJob(params: {
         sectionStates: nextSectionStates,
         authoredKeywords: (latestCase.draftsBySection || {}).KEYWORDS
       });
+
+      // 일반 Write: 투고용 CARE 체크리스트(세부 항목별 보고 여부와 원고에서의 위치).
+      // 저자가 직접 쓴 섹션·핵심어까지 반영된 본문을 판정한다. 저자가 쓴 글이 섞여 있으므로 초안을 내보낼 때와 같은 방식으로 가린 뒤 보낸다.
+      // 실패해도 최종 원고는 그대로 저장한다.
+      const checklistStartedAt = new Date().toISOString();
+      let checklistUsage: any = null;
+      let checklistError: string | undefined;
+      const runChecklist = composePromptSet === 'write' && isCareItemChecklistEnabled();
+      if (runChecklist) {
+        try {
+          const appliedText = (finalDraft.fullTextBySection || {}) as Record<string, string>;
+          const outboundSections = await deidentifyDraftsForOutbound(
+            Object.entries(appliedText).map(([sectionId, text]) => ({ sectionId, draftText: String(text || '') })),
+            createOutboundDeidContext(),
+            { keepVisitDates: collectVisitDates(latestCase.evidenceCards || []) }
+          );
+          (finalDraft as any).careItemChecklist = await runCareItemChecklist(
+            Object.fromEntries(outboundSections.map((section) => [section.sectionId, section.draftText || ''])),
+            {
+              displayTextBySection: appliedText,
+              onUsage: (usage) => {
+                checklistUsage = usage;
+              }
+            }
+          );
+        } catch (checklistFailure: any) {
+          checklistError = checklistFailure?.message || 'CARE 체크리스트를 만들지 못했습니다.';
+          console.warn(`[CHAIN7C] checklist skipped: ${checklistError}`);
+        }
+      }
+      const checklistLog = runChecklist
+        ? buildPerformanceLog({
+            chainName: 'CHAIN7C',
+            startedAt: checklistStartedAt,
+            inputHash: jobInputHash,
+            cacheHit: false,
+            llmCallCount: 1,
+            tokenUsage: checklistUsage,
+            ...(checklistError ? { error: checklistError } : {})
+          })
+        : null;
       // 캐시 해시는 저장 뒤의 상태로 계산한다. 이전에는 저장 전 해시를 남겨, 구성이 앞부분 섹션을 바꾼 뒤에는
       // 다음 요청의 해시가 달라 두 번째부터 캐시가 적중하지 않았다. 작성 중 입력이 바뀌었으면 캐시를 남기지 않는다.
       const postWriteHash = buildChain7InputHash({
@@ -1975,7 +2025,8 @@ async function runFinalComposeJob(params: {
             cacheHit: false,
             llmCallCount: 1,
             tokenUsage: chain7Usage
-          })
+          }),
+          ...(checklistLog ? [checklistLog] : [])
         ]
       });
       await caseModel.updateCase(caseId, {
@@ -3297,18 +3348,27 @@ router.post('/:id/common-questions/answer', async (req: Request, res: Response) 
           pendingItems: draftEntry.openIssues?.length ? draftEntry.openIssues : state.missingInfoBullets || [],
           question: await deidentifyOutboundField(question, outboundContext),
           answer: await deidentifyOutboundField(answer, outboundContext)
-        });
+        }, { promptSet: promptSetForCase(anyCase) });
 
         applyDraftUpdateResultToEntry(draftEntry, updateResult);
         return null;
       });
 
+    // 일반 Write: 지금까지 묻고 답한 질문(방금 답한 공통 질문 포함)을 넘겨 같은 질문이 다시 나오지 않게 한다.
+    const askedQna =
+      promptSetForCase(anyCase) === 'write'
+        ? collectAskedQna([
+            ...(await caseModel.getAllInteractions(id)).filter((item) => item.sectionId !== COMMON_INTERACTION_KEY),
+            { sectionId: COMMON_INTERACTION_KEY, qnaHistory: commonQnaHistory }
+          ])
+        : undefined;
     const nextState = await recomputeQuestionState({
       sectionDrafts,
       sectionStates,
       evidenceCards,
       caseTitle: case_.title,
-      caseData: anyCase
+      caseData: anyCase,
+      askedQna
     });
 
     await caseModel.updateCase(id, {

@@ -22,6 +22,20 @@ import { WRITE_ONLY_SECTION_IDS } from '../utils/scaffoldProgress';
 import { Case, CareSection, SectionEvidenceLink, UnsupportedClaim } from '../types';
 import { normalizeUnicodeText, normalizeUnicodeWhitespace } from '../utils/unicode';
 import { ExportLayout, ExportMode, TimelineTableData, TraceabilityAppendixRow } from './types';
+import { promptSetForCase } from '../llm/promptSets';
+import {
+  AI_CHECKLIST_NOTICE_LINE,
+  AI_DISCLOSURE_GUIDE_LINE,
+  AI_DRAFT_NOTICE_LINES,
+  AI_DRAFT_NOTICE_TITLE,
+  buildAiUseDisclosure
+} from '../config/aiUseNotice';
+import {
+  CARE_CHECKLIST_ITEMS,
+  CARE_ITEM_STATUS_LABELS,
+  CareItemChecklist,
+  CareItemChecklistEntry
+} from '../config/careChecklistItems';
 
 const DOCX_FONT = {
   ascii: 'Malgun Gothic',
@@ -327,6 +341,95 @@ function buildChecklistAppendix(caseData: Case) {
             makeBodyCell(entry.rationale || EMPTY_SECTION_PLACEHOLDER)
           ]
         });
+      })
+    ]
+  });
+}
+
+/** 일반 Write 의 투고용 CARE 체크리스트(세부 항목별). 없으면 null → 섹션별 표(buildChecklistAppendix)를 쓴다. */
+function getCareItemChecklist(caseData: Case): CareItemChecklist | null {
+  const checklist = caseData.finalDraft?.careItemChecklist as CareItemChecklist | undefined;
+  return checklist && Array.isArray(checklist.items) && checklist.items.length > 0 ? checklist : null;
+}
+
+function careItemLocationText(entry: CareItemChecklistEntry | undefined) {
+  if (!entry || !entry.sectionId) return '-';
+  const quote = safeText(entry.quote);
+  return quote ? `${sectionLabel(entry.sectionId)}: "${quote}"` : sectionLabel(entry.sectionId);
+}
+
+function buildCareItemChecklistAppendix(checklist: CareItemChecklist): Array<Paragraph | Table> {
+  const byCode = new Map(checklist.items.map((entry) => [entry.code, entry]));
+  const count = (status: CareItemChecklistEntry['status']) => checklist.items.filter((entry) => entry.status === status).length;
+  const generatedOn = String(checklist.generatedAt || '').slice(0, 10);
+  const summary = [
+    `CARE 체크리스트(2013) 세부 항목 ${CARE_CHECKLIST_ITEMS.length}개 가운데 보고됨 ${count('REPORTED')}개, 일부 보고 ${count('PARTIAL')}개, 없음 ${count('NOT_REPORTED')}개, 확인 필요 ${count('CHECK')}개.`,
+    `최종 원고를 만든 시점${generatedOn ? `(${generatedOn})` : ''}의 본문을 AI가 판정한 것입니다. 그 뒤에 고친 내용은 반영되지 않았습니다.`,
+    '"원고에서의 위치"는 해당 내용이 적힌 섹션과 문장의 첫 부분입니다. 제출할 때에는 쪽 번호나 줄 번호로 바꿔 적으십시오.'
+  ].join(' ');
+
+  const table = new Table({
+    width: { size: 100, type: WidthType.PERCENTAGE },
+    borders: tableBorders(),
+    rows: [
+      new TableRow({
+        tableHeader: true,
+        children: ['번호', '주제', '항목', '보고 여부', '원고에서의 위치', '비고'].map((header) => makeHeaderCell(header))
+      }),
+      ...CARE_CHECKLIST_ITEMS.map((item) => {
+        const entry = byCode.get(item.code);
+        return new TableRow({
+          children: [
+            makeBodyCell(item.code),
+            makeBodyCell(item.topic),
+            makeBodyCell(item.label),
+            makeBodyCell(CARE_ITEM_STATUS_LABELS[entry?.status || 'CHECK']),
+            makeBodyCell(careItemLocationText(entry)),
+            makeBodyCell(safeText(entry?.note) || '-')
+          ]
+        });
+      })
+    ]
+  });
+
+  return [makeBodyParagraph(summary), table];
+}
+
+/** 일반 Write: 문서 첫머리의 AI 초안 안내 상자. 저자가 투고 전에 지운다. */
+function buildAiDraftNoticeBox(caseData: Case, withChecklist: boolean): Table {
+  const disclosure = buildAiUseDisclosure(caseData.finalDraft?.generationMetadata?.model);
+  const line = (text: string, options: Record<string, unknown> = {}) =>
+    new Paragraph({
+      alignment: AlignmentType.LEFT,
+      spacing: { after: 80, line: 280 },
+      children: [makeTextRun(text, { size: 18, ...options })]
+    });
+  return new Table({
+    width: { size: 100, type: WidthType.PERCENTAGE },
+    borders: {
+      top: { style: BorderStyle.SINGLE, size: 6, color: 'B45309' },
+      bottom: { style: BorderStyle.SINGLE, size: 6, color: 'B45309' },
+      left: { style: BorderStyle.SINGLE, size: 6, color: 'B45309' },
+      right: { style: BorderStyle.SINGLE, size: 6, color: 'B45309' },
+      insideHorizontal: { style: BorderStyle.NONE, size: 0, color: 'FFFFFF' },
+      insideVertical: { style: BorderStyle.NONE, size: 0, color: 'FFFFFF' }
+    },
+    rows: [
+      new TableRow({
+        children: [
+          new TableCell({
+            shading: { fill: 'FEF3C7' },
+            margins: { top: 100, bottom: 100, left: 140, right: 140 },
+            children: [
+              line(AI_DRAFT_NOTICE_TITLE, { bold: true, size: 20 }),
+              ...AI_DRAFT_NOTICE_LINES.map((text) => line(text)),
+              ...(withChecklist ? [line(AI_CHECKLIST_NOTICE_LINE)] : []),
+              line(AI_DISCLOSURE_GUIDE_LINE),
+              line(`(국문) ${disclosure.ko}`, { italics: true }),
+              line(`(영문) ${disclosure.en}`, { italics: true })
+            ]
+          })
+        ]
       })
     ]
   });
@@ -1457,6 +1560,14 @@ export async function exportCaseToDocx(caseData: Case, mode: ExportMode, layout:
 
   const titleChildren: Array<Paragraph | Table> = [];
   const bodyChildren: Array<Paragraph | Table> = [];
+  const appendixChildren: Array<Paragraph | Table> = [];
+  // 실험용 Write·Scaffold 의 출력은 바꾸지 않는다. 안내 상자와 항목별 체크리스트는 일반 Write 사례에만 넣는다.
+  const isGeneralWrite = promptSetForCase(caseData as any) === 'write';
+  const careItemChecklist = isGeneralWrite ? getCareItemChecklist(caseData) : null;
+  if (isGeneralWrite) {
+    titleChildren.push(buildAiDraftNoticeBox(caseData, mode === 'final_manuscript_with_checklist'));
+    titleChildren.push(new Paragraph({ spacing: { after: 200 }, children: [] }));
+  }
   const titleText = resolveSectionText(caseData, mode, 'TITLE') || safeText(caseData.title || 'Case report');
   titleChildren.push(
     new Paragraph({
@@ -1487,10 +1598,14 @@ export async function exportCaseToDocx(caseData: Case, mode: ExportMode, layout:
   }
 
   if (mode === 'final_manuscript_with_checklist') {
-    bodyChildren.push(
-      makeSectionHeading('CARE Checklist')
-    );
-    bodyChildren.push(buildChecklistAppendix(caseData));
+    if (careItemChecklist) {
+      // 여섯 칸짜리 표라 2단 편집에서는 읽을 수 없다. 본문 뒤에 1단 구역으로 따로 싣는다.
+      appendixChildren.push(makeSectionHeading('CARE Checklist'));
+      appendixChildren.push(...buildCareItemChecklistAppendix(careItemChecklist));
+    } else {
+      bodyChildren.push(makeSectionHeading('CARE Checklist'));
+      bodyChildren.push(buildChecklistAppendix(caseData));
+    }
   }
 
   if (mode === 'final_manuscript_with_traceability') {
@@ -1545,7 +1660,18 @@ export async function exportCaseToDocx(caseData: Case, mode: ExportMode, layout:
           }
         },
         children: bodyChildren
-      }
+      },
+      ...(appendixChildren.length > 0
+        ? [
+            {
+              properties: {
+                type: SectionType.CONTINUOUS,
+                column: { count: 1, space: 708 }
+              },
+              children: appendixChildren
+            }
+          ]
+        : [])
     ]
   });
 

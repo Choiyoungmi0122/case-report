@@ -148,6 +148,12 @@ export class CaseModel {
     }));
   }
 
+  /** 사례의 질의응답 전체(섹션별 + 공통). 일반 Write 가 이미 물은 질문을 다시 내지 않는 데 쓴다. */
+  async getAllInteractions(caseId: string): Promise<Array<{ sectionId: string; qnaHistory: any[] }>> {
+    const docs = await SectionInteractionModel.find({ caseId }).exec();
+    return docs.map((doc) => ({ sectionId: doc.sectionId, qnaHistory: doc.qnaHistory || [] }));
+  }
+
   async getInteractionByKey(caseId: string, sectionKey: string): Promise<{ sectionId: string; qnaHistory: any[] } | null> {
     const doc = await SectionInteractionModel.findOne({ caseId, sectionId: sectionKey }).exec();
     if (!doc) return null;

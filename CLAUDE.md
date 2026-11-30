@@ -1,9 +1,12 @@
 # casereport 작업 규칙
 
-## Scaffold / Write 프롬프트는 분리되어 있다 (2026-10-12)
-- Scaffold 모드 프롬프트: `backend/src/llm/prompts/scaffold/`. Write 모드(일반·실험용 Write) 프롬프트: `backend/src/llm/prompts/` 바로 아래, 용어 판정기는 `backend/src/rag/openAILlmResolver.ts`.
-- 자기 모드의 파일만 고치고, 고친 체인의 버전을 `backend/src/llm/promptRegistry.ts`에서 올린다(Scaffold는 `SCAFFOLD_*`, Write는 `CHAIN*`·`REVIEW`·`SW_*`).
-- 공유 코드(`llm/client.ts`, `llm/schemas/`, `llm/chains.ts`, `config/careSectionRubric.ts`, `deid/`, `rag/` 매칭 코드)를 고치면 두 모드에 다 영향이 간다. 자세한 규칙과 돌릴 테스트: `docs/prompt_sets_scaffold_write_v1.md`.
+## 프롬프트는 세 세트로 분리되어 있다 (2026-10-12 Scaffold 분리, 2026-11-26 실험용 Write 분리)
+- 일반 Write: `backend/src/llm/prompts/` 바로 아래의 `chain1~7`, `chain3_verify.ts`, `chain7_checklist.ts`(투고용 CARE 체크리스트), `section_adequacy_review.ts`, `writeRules.ts`. 용어 판정기는 `backend/src/rag/openAILlmResolver.ts`.
+- 실험용 Write(전문가 실험에 쓴 것): 분석 단계는 고정 사본 `backend/src/llm/prompts/studyWriteAnalysis/`, 질의응답·초안은 `prompts/studyWrite_*.ts`, 공통 원칙은 `prompts/common.ts`. **이 파일들은 고치지 않는다.** 해시가 실험 때와 같은지 `npm run test:prompt-sets`가 확인한다.
+- Scaffold: `backend/src/llm/prompts/scaffold/`.
+- 세트는 사례로 정한다(`backend/src/llm/promptSets.ts`의 `promptSetForCase`): scaffold 모드 → `scaffold`, write 모드 + 연구 세션 → `studyWrite`, 그 밖 → `write`.
+- 자기 세트의 파일만 고치고, 고친 체인의 버전을 `backend/src/llm/promptRegistry.ts`에서 올린다(일반 Write 는 `CHAIN*`·`REVIEW`, Scaffold 는 `SCAFFOLD_*`).
+- 공유 코드(`llm/client.ts`, `llm/schemas/`, `llm/chains.ts`, `questions/questionState.ts`, `config/careSectionRubric.ts`, `deid/`, `rag/` 매칭 코드)를 고치면 세 세트에 다 영향이 간다. 한 세트에만 넣을 동작은 `promptSet`으로 가른다. 자세한 규칙과 돌릴 테스트: `docs/prompt_sets_scaffold_write_v1.md`, 일반 Write 개선 기록: `docs/write_dev_2026-11_v1.md`.
 
 ## 연구 자료 보호
 - 학생 V1(S1~S10, S3-1) 기록은 수정·삭제하지 않는다. 고정 연구 사례를 다시 얼리지 않는다(`npm run study:freeze`는 `ALLOW_STUDY_REFREEZE=1` 없이는 막혀 있다). 출처: `docs/study_ai_draft_prompt_provenance_v1.md`.

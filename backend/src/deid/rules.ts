@@ -11,6 +11,22 @@ export const PATIENT_ID_REGEXES = [
   /(?:(?:환자번호|등록번호|차트번호|병록번호|ID)\s*[:#]?\s*)([A-Za-z0-9-]{4,})/gi
 ];
 
+/**
+ * 표지 없이 줄 머리에 적힌 차트 번호: "12345678 홍길동 M/92" 의 숫자. 뒤에 이름과 성별/나이 표기가 이어질 때만 잡는다.
+ * 일반 프로필(full)에서만 쓴다 (2026-11-26, 전문가 실험 S04 의 입원 요약 머리줄 형식).
+ */
+export const PATIENT_ID_BEFORE_NAME_REGEX =
+  /(?:^|\n)[ \t]*(\d{5,12})(?=[ \t]+[가-힣]{2,4}[ \t]*\(?[ \t]*(?:[MFmf남여][ \t]*\/[ \t]*\d{1,3}|\d{1,3}[ \t]*\/[ \t]*[MFmf남여]))/g;
+
+/**
+ * 이름 뒤에 성별/나이를 줄여 적은 형식: "홍길동 M/92", "박민수(M/45)", "김영희(62/F)", "이철수 남/58".
+ * "(45세 남성)" 형식만 잡던 규칙이 놓쳤다. 일반 프로필(full)에서만 쓴다 (2026-11-26).
+ */
+export const PATIENT_NAME_SEX_AGE_REGEXES = [
+  /(?:^|[\s(:,])([가-힣]{2,4})(?=[ \t]*\(?[ \t]*[MFmf남여][ \t]*\/[ \t]*\d{1,3}[ \t]*\)?)/g,
+  /(?:^|[\s(:,])([가-힣]{2,4})(?=[ \t]*\(?[ \t]*\d{1,3}[ \t]*\/[ \t]*[MFmf남여][ \t]*\)?)/g
+];
+
 export const PATIENT_NAME_REGEXES = [
   /(?:^|[\s,])((?:\uAE40|\uC774|\uBC15|\uCD5C|\uC815|\uAC15|\uC870|\uC724|\uC7A5|\uC784|\uD55C|\uC624|\uC11C|\uC2E0|\uAD8C|\uD669|\uC548|\uC1A1|\uC804|\uD64D|\uC720|\uACE0|\uBB38|\uC591|\uC190|\uBC30|\uBC31|\uD5C8|\uB0A8|\uC2EC|\uB178|\uD558|\uACFD|\uC131|\uCC28|\uC8FC|\uC6B0|\uAD6C|\uBBFC|\uB958|\uB098|\uC9C4|\uC9C0|\uC5C4|\uCC44|\uC6D0|\uCC9C|\uBC29|\uACF5|\uD604|\uD568|\uBCC0|\uC5FC|\uC5EC|\uCD94|\uB3C4|\uC18C|\uC11D|\uC120|\uC124|\uB9C8|\uAE38|\uC704|\uD45C|\uBA85|\uAE30|\uBC18|\uC655|\uAE08|\uC625|\uC721|\uC778|\uB9F9|\uC81C|\uBAA8|\uD0C1|\uAD6D|\uC5B4|\uC740|\uD3B8)[\uAC00-\uD7A3]{1,3})(?=\s|$|(?:\uC740|\uB294|\uC774|\uAC00|\uC744|\uB97C|\uC5D0\uAC8C|\uC758)|[,. )])/g,
   /(?:^|[\s(:])([가-힣]{2,4})(?=\s*(?:\(\s*\d{1,3}\s*세\s*(?:남성|여성|남자|여자)\s*\)|\d{1,3}\s*세\s*(?:남성|여성|남자|여자)))/g,

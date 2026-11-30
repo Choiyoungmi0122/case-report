@@ -52,6 +52,8 @@ export const CHAIN_LIMITS: Record<string, ChainLimits> = {
   CHAIN6: { timeoutMs: 120_000, maxOutputTokens: 6_000 },
   // CHAIN7 은 원고 전체를 쓴다. CHAIN3 보다 짧지 않을 수 있어 같은 수준으로 둔다.
   CHAIN7: { timeoutMs: 300_000, maxOutputTokens: 32_000 },
+  // CHAIN7C 는 CARE 세부 항목 29개의 판정 목록만 낸다(항목당 100토큰 안팎).
+  CHAIN7C: { timeoutMs: 120_000, maxOutputTokens: 6_000 },
   SECTION: { timeoutMs: 90_000, maxOutputTokens: 3_000 },
   'SW-Q2': { timeoutMs: 90_000, maxOutputTokens: 3_000 },
   'SW-D': { timeoutMs: 180_000, maxOutputTokens: 6_000 },

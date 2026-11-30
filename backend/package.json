@@ -28,6 +28,7 @@
     "test:timeline-import": "tsx tests/timeline/timelineImport.test.ts",
     "test:optimization": "tsx tests/optimization/chainRuntime.test.ts",
     "test:common-questions": "tsx tests/questions/commonQuestions.test.ts",
+    "test:write-questions": "tsx tests/questions/writeQuestionFilters.test.ts",
     "test:study": "tsx tests/study/studyMode.test.ts",
     "test:prompt-registry": "tsx tests/llm/promptRegistry.test.ts",
     "test:prompt-sets": "tsx tests/llm/promptSets.test.ts",
@@ -48,7 +49,11 @@
     "test:study-write": "tsx tests/studyWrite/recordImport.test.ts",
     "test:study-write-care": "tsx tests/studyWrite/careUnchecked.test.ts",
     "test:study-write-subelements": "tsx tests/studyWrite/careSubElements.test.ts",
-    "test:study-write-title": "tsx tests/studyWrite/titleKeywords.test.ts"
+    "test:study-write-title": "tsx tests/studyWrite/titleKeywords.test.ts",
+    "test:deid-forms": "tsx tests/deid/nameSexAgeForms.test.ts",
+    "test:write-draft-verify": "tsx tests/llm/writeDraftVerify.test.ts",
+    "test:write-visit-dates": "tsx tests/llm/writeVisitDates.test.ts",
+    "test:write-care-checklist": "tsx tests/llm/writeCareItemChecklist.test.ts"
   },
   "keywords": [],
   "author": "",

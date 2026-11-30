@@ -14,9 +14,11 @@ import {
   SectionAdequacyReviewOutputSchema
 } from './schemas/section_adequacy_review';
 import { buildCareRubricSummary, careSectionRubricMap, SupportedCareSectionId } from '../config/careSectionRubric';
-import { chain6UpdateSystemPrompt, buildChain6UpdateUserPrompt } from './prompts/chain6_update';
-import { chain7SystemPrompt, buildChain7UserPrompt } from './prompts/chain7_final';
 import { chainLabel, chainPrompts, PromptSet } from './promptSets';
+import { chain3VerifySystemPrompt, buildChain3VerifyUserPrompt } from './prompts/chain3_verify';
+import { summarizeError } from '../utils/errorSummary';
+import { buildVisitDateTable, collectVisitDates, findNonVisitDates, monthDayKeysInText } from '../utils/visitDates';
+import { Chain3VerifyOutputSchema, DraftVerification } from './schemas/chain3_verify';
 import { buildScaffoldChain3SystemPrompt, isScaffoldChain3Section } from './prompts/scaffold/chain3_draft';
 import { filterScaffoldDraftText, isFilterReportEmpty } from './postFilters/scaffoldDraftFilter';
 import {
@@ -173,7 +175,16 @@ function isSingleLetterClinicalAbbreviation(text: string, periodIndex: number): 
   );
 }
 
-export function splitIntoClauses(text: string): Array<{ text: string; start: number; end: number }> {
+/**
+ * `attachParentheticals`(일반 Write): 문장 끝 뒤에 따로 적힌 괄호 덧말을 앞 절에 붙인다.
+ *   "…무렵부터 심해짐. (배우자 진술)" 은 마침표에서 잘려 "(배우자 진술)" 이 혼자 한 절이 됐고, 근거 카드에서
+ *   누구의 진술인지·무엇에 대한 설명인지가 떨어져 나갔다(2026-11-26 기준선: 남편의 "(노인복지관 봉사 모임)" 이
+ *   환자의 사회력으로 쓰임). 같은 줄에서 바로 앞 절에 붙여 한 절로 둔다.
+ */
+export function splitIntoClauses(
+  text: string,
+  options: { attachParentheticals?: boolean } = {}
+): Array<{ text: string; start: number; end: number }> {
   const clauses: Array<{ text: string; start: number; end: number }> = [];
   let clauseStart = 0;
 
@@ -220,6 +231,22 @@ export function splitIntoClauses(text: string): Array<{ text: string; start: num
       start: 0,
       end: text.trim().length
     });
+  }
+
+  if (options.attachParentheticals) {
+    const merged: Array<{ text: string; start: number; end: number }> = [];
+    for (const clause of clauses) {
+      const previous = merged[merged.length - 1];
+      const isParenthetical = /^\([^()\n]{1,80}\)[.!?]*$/.test(clause.text);
+      const sameLine = previous ? !text.slice(previous.end, clause.start).includes('\n') : false;
+      if (previous && isParenthetical && sameLine) {
+        previous.text = text.slice(previous.start, clause.end);
+        previous.end = clause.end;
+      } else {
+        merged.push({ ...clause });
+      }
+    }
+    return merged;
   }
 
   return clauses;
@@ -632,6 +659,8 @@ export async function preprocessVisitsForChain1(
     keepDates?: boolean;
     /** 실험용 Write: 참여자가 이름을 지우고 올린 기록. 표지가 분명한 이름 규칙만 쓴다 */
     anonymizedRecord?: boolean;
+    /** 일반 Write: 문장 뒤의 괄호 덧말("(배우자 진술)")을 앞 절에 붙인다 (splitIntoClauses 참고) */
+    attachParentheticals?: boolean;
   } = {}
 ): Promise<PreprocessedChain1Input> {
   // The fixed virtual-patient study case has no real identifiers; running the
@@ -734,11 +763,13 @@ async function prepareVisitsForChain1(
   options: {
     semanticMatcher?: NormalizerSemanticMatcher;
     llmResolver?: NormalizerLlmResolver;
+    attachParentheticals?: boolean;
   } = {}
 ): Promise<PreparedVisit[]> {
   // The semantic matcher builds its terminology index lazily on first use;
   // warm it once so concurrent clauses do not each trigger that build.
-  const firstClause = splitIntoClauses(visits[0]?.text || '')[0];
+  const splitOptions = { attachParentheticals: Boolean(options.attachParentheticals) };
+  const firstClause = splitIntoClauses(visits[0]?.text || '', splitOptions)[0];
   if (firstClause && options.semanticMatcher) {
     await normalizeTextWithTerms(firstClause.text, {
       semanticMatcher: options.semanticMatcher,
@@ -748,7 +779,7 @@ async function prepareVisitsForChain1(
 
   return Promise.all(
     visits.map(async (visit) => {
-      const rawClauses = splitIntoClauses(visit.text || '');
+      const rawClauses = splitIntoClauses(visit.text || '', splitOptions);
       // Each clause needs its own embedding / resolver round trips, so waiting
       // for them one by one made preprocessing the slowest stage.
       const clauses: PreparedClause[] = await mapInOrderWithConcurrency(
@@ -872,16 +903,58 @@ function findBestClauseMatch(cardText: string, visit: PreparedVisit | undefined)
   return bestScore >= 0.35 ? bestClause : null;
 }
 
+/**
+ * `collapseRepeats`(일반 Write): 여러 방문에 글자까지 같은 내용으로 되풀이 적힌 근거(방문마다 다시 적는 진단명 목록,
+ * 같은 처치 줄)를 한 줄로 묶고 방문 번호를 함께 적는다. 따로 두면 초안이 "2차 방문에서 진단이 추가되었다",
+ * "진단명이 반복적으로 확인되었다"처럼 되풀이 자체를 사건으로 쓴다(2026-11-26 실행에서 확인).
+ */
+function collapseRepeatedEvidence(cards: EvidenceCard[]): Array<{ card: EvidenceCard; visits: number[] }> {
+  const byText = new Map<string, { card: EvidenceCard; visits: number[] }>();
+  const ordered: Array<{ card: EvidenceCard; visits: number[] }> = [];
+  for (const card of cards) {
+    const key = normalizeForGrounding(card.normalizedText || card.sourceText || '');
+    const existing = key ? byText.get(key) : undefined;
+    if (existing) {
+      if (!existing.visits.includes(card.visitIndex)) existing.visits.push(card.visitIndex);
+      continue;
+    }
+    const entry = { card, visits: [card.visitIndex] };
+    if (key) byText.set(key, entry);
+    ordered.push(entry);
+  }
+  return ordered;
+}
+
+/**
+ * `visitDateTable`(일반 Write, 2026-11-26): 근거 맨 위에 방문 번호별 날짜 표를 붙인다. 타임라인 초안이 방문 날짜를 쓸 수 있게 한다.
+ * 줄마다 날짜를 붙이지 않고 표로 한 번만 보낸다(줄 표기 "[visit N]"은 그대로라 다른 세트의 입력과 줄 형식이 같다).
+ */
 function buildTaggedEvidenceSummary(
   evidenceCards: EvidenceCard[],
-  options: { includeVisitDates?: boolean; sectionIds?: readonly string[] } = {}
+  options: {
+    includeVisitDates?: boolean;
+    sectionIds?: readonly string[];
+    collapseRepeats?: boolean;
+    visitDateTable?: boolean;
+  } = {}
 ): string {
   const sections = options.sectionIds ? CORE_AI_SECTIONS.filter((id) => options.sectionIds!.includes(id)) : CORE_AI_SECTIONS;
-  return sections.map((sectionId) => {
+  const dateTable = options.visitDateTable ? buildVisitDateTable(evidenceCards) : '';
+  const body = sections.map((sectionId) => {
     const relevant = evidenceCards.filter((card) => {
       const hints = uniqueSections([...(card.tags || []), ...(card.sectionHints || [])]);
       return hints.includes(sectionId);
     });
+
+    if (options.collapseRepeats && relevant.length > 0) {
+      const lines = collapseRepeatedEvidence(relevant).map(({ card, visits }) => {
+        const sortedVisits = [...visits].sort((a, b) => a - b);
+        const visitLabel =
+          sortedVisits.length > 1 ? `visit ${sortedVisits.join(', ')} 에 같은 내용` : `visit ${sortedVisits[0]}`;
+        return `- (${card.id}) [${visitLabel}] ${card.normalizedText || card.sourceText || ''}`;
+      });
+      return `[${sectionId}]\n${lines.join('\n')}`;
+    }
 
     const items =
       relevant.length > 0
@@ -897,6 +970,7 @@ function buildTaggedEvidenceSummary(
 
     return `[${sectionId}]\n${items}`;
   }).join('\n\n');
+  return dateTable ? `${dateTable}\n\n${body}` : body;
 }
 
 function buildSectionAssessmentSummary(
@@ -1431,6 +1505,7 @@ function normalizeSectionDrafts(
     evidenceLinks?: Array<{ sentence: string; evidenceCardIds: string[] }>;
     unsupportedClaims?: Array<{ sentence: string; reason: string }>;
     postFilter?: SectionDraft['postFilter'];
+    verification?: SectionDraft['verification'];
   }>,
   evidenceCards: EvidenceCard[]
 ): SectionDraft[] {
@@ -1630,13 +1705,23 @@ export async function runSectionAssessment(
 export function buildChain3Inputs(
   evidenceCards: EvidenceCard[],
   sectionAssessments: SectionAssessment[],
-  options: { includeVisitDates?: boolean; sectionIds?: readonly string[]; evidenceSectionIds?: readonly string[] } = {}
+  options: {
+    includeVisitDates?: boolean;
+    sectionIds?: readonly string[];
+    evidenceSectionIds?: readonly string[];
+    /** 일반 Write: 여러 방문에 같은 내용으로 되풀이된 근거를 한 줄로 묶는다 */
+    collapseRepeats?: boolean;
+    /** 일반 Write: 근거 맨 위에 방문 번호별 날짜 표를 붙인다 */
+    visitDateTable?: boolean;
+  } = {}
 ) {
   const sections = options.sectionIds ? CORE_AI_SECTIONS.filter((id) => options.sectionIds!.includes(id)) : CORE_AI_SECTIONS;
   return {
     evidenceText: buildTaggedEvidenceSummary(evidenceCards, {
       includeVisitDates: options.includeVisitDates,
-      sectionIds: options.evidenceSectionIds || options.sectionIds
+      sectionIds: options.evidenceSectionIds || options.sectionIds,
+      collapseRepeats: options.collapseRepeats,
+      visitDateTable: options.visitDateTable
     }),
     statusSummary: (sectionAssessments || [])
       .filter((item) => !options.sectionIds || options.sectionIds.includes(item.sectionId))
@@ -1654,6 +1739,171 @@ export function normalizeChain3Output(
   return normalizeSectionDrafts(sectionDrafts, evidenceCards);
 }
 
+/** CHAIN3V: 일반 Write 초안 검증. WRITE_DRAFT_VERIFY=0 이면 끈다. */
+export const WRITE_DRAFT_VERIFY_VERSION = 'CHAIN3V:v2';
+const DRAFT_VERIFY_CONCURRENCY = 4;
+
+function isWriteDraftVerifyEnabled(): boolean {
+  return process.env.WRITE_DRAFT_VERIFY !== '0';
+}
+
+/** 사례 전체 근거를 한 줄씩(같은 내용은 한 줄로, 방문 번호와 함께). 맨 위에 방문 번호별 날짜 표를 붙인다. */
+function buildFlatEvidenceList(evidenceCards: EvidenceCard[]): string {
+  const dateTable = buildVisitDateTable(evidenceCards);
+  const lines = collapseRepeatedEvidence(evidenceCards).map(({ card, visits }) => {
+    const sortedVisits = [...visits].sort((a, b) => a - b);
+    const label = sortedVisits.length > 1 ? `visit ${sortedVisits.join(', ')} 에 같은 내용` : `visit ${sortedVisits[0]}`;
+    return `- [${label}] ${card.normalizedText || card.sourceText || ''}`;
+  });
+  const body = lines.length > 0 ? lines.join('\n') : '- (none)';
+  return dateTable ? `${dateTable}\n\n${body}` : body;
+}
+
+/**
+ * 초안 한 섹션을 문장 단위로 근거와 대조해 고친다. 실패하면 원래 초안을 그대로 돌려준다(검증은 덧붙이는 단계라
+ * 이것 때문에 초안 생성이 실패하면 안 된다).
+ */
+export async function runSectionDraftVerification(
+  params: { sectionId: string; draftText: string; evidenceCards: EvidenceCard[] },
+  runtimeMeta?: ChainRuntimeMeta
+): Promise<{ draftText: string; verification?: DraftVerification }> {
+  const paragraphs = String(params.draftText || '')
+    .split(/\n+/)
+    .map((paragraph) => splitDraftSentences(paragraph))
+    .filter((sentences) => sentences.length > 0);
+  const flat = paragraphs.flat();
+  if (flat.length === 0) return { draftText: params.draftText };
+
+  // 방문 날짜 표에도 근거 본문에도 없는 날짜가 든 문장. 모델이 "5일 전"을 계산해 날짜로 바꿔 쓴 경우를 검증이 놓치지 않게
+  // 번호를 알려 준다(2026-11-26 실행: "5일 전 이삿짐을 옮긴 뒤" → "2026년 8월 27일경 이삿짐을 옮긴 뒤").
+  // 근거 본문에 "4/8"로 적힌 날짜를 "4월 8일"로 쓴 것은 표기만 다른 것이라 짚지 않는다(짚었더니 맞는 날짜를 고쳤다).
+  const visitDates = collectVisitDates(params.evidenceCards);
+  const offTableDates = new Map<number, string[]>();
+  if (visitDates.length > 0) {
+    const evidenceDateKeys = monthDayKeysInText(
+      params.evidenceCards.map((card) => `${card.sourceText || ''}\n${card.normalizedText || ''}`).join('\n')
+    );
+    flat.forEach((sentence, index) => {
+      const found = findNonVisitDates(sentence, visitDates)
+        .filter((date) => !evidenceDateKeys.has(`${date.month}-${date.day}`))
+        .map((date) => date.text);
+      if (found.length > 0) offTableDates.set(index + 1, found);
+    });
+  }
+
+  let corrections: Array<{ index: number; verdict: 'fix' | 'remove'; rule: string; revised: string; reason: string }> = [];
+  try {
+    const result = await callLLMWithSchema(
+      Chain3VerifyOutputSchema,
+      chain3VerifySystemPrompt,
+      buildChain3VerifyUserPrompt({
+        sectionId: params.sectionId,
+        numberedSentences: flat.map((sentence, index) => `${index + 1}. ${sentence}`).join('\n'),
+        evidenceText: buildFlatEvidenceList(params.evidenceCards),
+        offTableDateNote: Array.from(offTableDates.entries())
+          .map(([index, found]) => `- ${index}번 문장: ${found.join(', ')}`)
+          .join('\n')
+      }),
+      {
+        model: getModelForChain('chain3'),
+        label: `CHAIN3V verify ${params.sectionId}`,
+        onUsage: runtimeMeta?.onUsage
+      }
+    );
+    corrections = result.corrections || [];
+  } catch (error) {
+    console.warn(`[CHAIN3V verify ${params.sectionId}] skipped: ${summarizeError(error)}`);
+    return { draftText: params.draftText };
+  }
+
+  // 안전 기준: 절반 넘게 지우라는 결과는 통째로 쓰지 않는다. 고친 문장이 원문보다 지나치게 길면 그 수정만 건너뛴다.
+  const byIndex = new Map<number, (typeof corrections)[number]>();
+  for (const item of corrections) {
+    if (item.index >= 1 && item.index <= flat.length && !byIndex.has(item.index)) byIndex.set(item.index, item);
+  }
+  const removeCount = Array.from(byIndex.values()).filter((item) => item.verdict === 'remove').length;
+  if (removeCount > flat.length / 2) {
+    console.warn(`[CHAIN3V verify ${params.sectionId}] ignored: asked to remove ${removeCount}/${flat.length} sentences`);
+    return {
+      draftText: params.draftText,
+      verification: { version: WRITE_DRAFT_VERIFY_VERSION, checkedSentences: flat.length, changes: [], skipped: byIndex.size }
+    };
+  }
+
+  // 문장별 안전 기준. 모델이 낸 수정이라도 아래에 걸리면 원래 문장을 둔다.
+  const pooledEvidence = new Set<string>();
+  for (const card of params.evidenceCards) {
+    characterBigrams(card.sourceText || '').forEach((bigram) => pooledEvidence.add(bigram));
+    characterBigrams(card.normalizedText || '').forEach((bigram) => pooledEvidence.add(bigram));
+  }
+  const evidenceCoverage = (sentence: string) => {
+    const bigrams = characterBigrams(sentence);
+    const covered = Array.from(bigrams).filter((bigram) => pooledEvidence.has(bigram)).length;
+    return covered / Math.max(bigrams.size, 1);
+  };
+  const numbersIn = (sentence: string): string[] => sentence.match(/\d+(?:\.\d+)?/g) || [];
+  /** 적용하지 않을 이유. 없으면 null. */
+  const unsafeFixReason = (before: string, revised: string, droppedDates: string[] = []): string | null => {
+    if (!revised || revised === before) return 'no_change';
+    // 지나치게 길어짐(새 내용을 보탬)
+    if (revised.length > before.length * 1.6 + 30) return 'too_long';
+    // 기록 말투·내부 표기
+    if (/visit\s*\d/i.test(revised) || /(?:함|음|됨)\.?$/.test(revised)) return 'note_style';
+    // 원래 문장의 수치(용량, 점수, 날짜)를 둘 이상 잃음: 맞는 사실을 문장에서 빼 버린 수정
+    // 표에 없는 날짜를 근거 표현으로 되돌린 수정은 그 날짜의 숫자를 잃는 것이 맞으므로 세지 않는다.
+    const revisedNumbers = numbersIn(revised);
+    const allowedLoss = droppedDates.flatMap((date) => numbersIn(date));
+    const lost = numbersIn(before).filter((value) => !revisedNumbers.includes(value) && !allowedLoss.includes(value)).length;
+    return lost >= 2 ? 'lost_numbers' : null;
+  };
+  const logSkip = (cause: string, correction: { verdict: string; rule: string }, sentence: string) => {
+    console.log(
+      `[CHAIN3V verify ${params.sectionId}] not applied (${cause}) ${correction.verdict} ${correction.rule}: ${sentence.slice(0, 60)}`
+    );
+  };
+
+  const changes: DraftVerification['changes'] = [];
+  let skipped = 0;
+  let cursor = 0;
+  const rebuilt = paragraphs
+    .map((sentences) =>
+      sentences
+        .map((sentence) => {
+          cursor += 1;
+          const correction = byIndex.get(cursor);
+          if (!correction) return sentence;
+          if (correction.verdict === 'remove') {
+            // 낱말이 근거와 많이 겹치는 문장은 근거가 있는 문장이다. 지우지 않는다.
+            if (evidenceCoverage(sentence) >= 0.6) {
+              skipped += 1;
+              logSkip('supported_by_evidence', correction, sentence);
+              return sentence;
+            }
+            changes.push({ verdict: 'remove', rule: correction.rule, before: sentence, after: '', reason: correction.reason });
+            return '';
+          }
+          const revised = String(correction.revised || '').trim();
+          const unsafe = unsafeFixReason(sentence, revised, offTableDates.get(cursor) || []);
+          if (unsafe) {
+            skipped += 1;
+            if (unsafe !== 'no_change') logSkip(unsafe, correction, sentence);
+            return sentence;
+          }
+          changes.push({ verdict: 'fix', rule: correction.rule, before: sentence, after: revised, reason: correction.reason });
+          return revised;
+        })
+        .filter(Boolean)
+        .join(' ')
+    )
+    .filter(Boolean)
+    .join('\n\n');
+
+  return {
+    draftText: changes.length > 0 ? rebuilt : params.draftText,
+    verification: { version: WRITE_DRAFT_VERIFY_VERSION, checkedSentences: flat.length, changes, skipped }
+  };
+}
+
 export async function runInitialSectionDrafts(
   evidenceCards: EvidenceCard[],
   sectionAssessments: SectionAssessment[],
@@ -1663,8 +1913,14 @@ export async function runInitialSectionDrafts(
   if (sectionIds && runtimeMeta?.promptSet !== 'scaffold') {
     throw new Error('CHAIN3 섹션별 생성은 Scaffold 프롬프트 세트에서만 쓴다');
   }
-  const inputs = buildChain3Inputs(evidenceCards, sectionAssessments, { sectionIds });
+  const isGeneralWrite = (runtimeMeta?.promptSet || 'write') === 'write';
+  const inputs = buildChain3Inputs(evidenceCards, sectionAssessments, {
+    sectionIds,
+    collapseRepeats: isGeneralWrite,
+    visitDateTable: isGeneralWrite
+  });
 
+  const chain3Usages: Array<LLMUsageMetrics | null> = [];
   const chain3Prompts = chainPrompts(runtimeMeta?.promptSet).chain3;
   const systemPrompt = sectionIds
     ? buildScaffoldChain3SystemPrompt(sectionIds.filter(isScaffoldChain3Section))
@@ -1676,13 +1932,45 @@ export async function runInitialSectionDrafts(
     {
       model: getModelForChain('chain3'),
       label: chainLabel('CHAIN3 draft', runtimeMeta?.promptSet),
-      onUsage: runtimeMeta?.onUsage
+      onUsage: (usage) => {
+        chain3Usages.push(usage);
+      }
     }
   );
 
-  const drafts = sectionIds
+  let drafts = sectionIds
     ? (result.sectionDrafts || []).filter((draft) => sectionIds.includes(draft.sectionId))
     : result.sectionDrafts || [];
+
+  // 일반 Write: 쓴 초안을 섹션별로 한 번 더 근거와 대조해 고친다(CHAIN3V). 고친 내용은 draft.verification 에 남긴다.
+  if (isGeneralWrite && isWriteDraftVerifyEnabled()) {
+    drafts = await mapInOrderWithConcurrency(drafts, DRAFT_VERIFY_CONCURRENCY, async (draft) => {
+      if (!String(draft.draftText || '').trim()) return draft;
+      const verified = await runSectionDraftVerification(
+        { sectionId: draft.sectionId, draftText: draft.draftText, evidenceCards },
+        {
+          onUsage: (usage) => {
+            chain3Usages.push(usage);
+          }
+        }
+      );
+      return verified.verification
+        ? { ...draft, draftText: verified.draftText, verification: verified.verification }
+        : draft;
+    });
+  }
+
+  // 사용량은 CHAIN3 와 검증 호출을 합쳐 한 번 알린다(호출부는 마지막 값을 CHAIN3 사용량으로 기록한다).
+  const reportedUsages = chain3Usages.filter((usage): usage is LLMUsageMetrics => Boolean(usage));
+  runtimeMeta?.onUsage?.(
+    reportedUsages.length > 0
+      ? {
+          promptTokens: reportedUsages.reduce((sum, usage) => sum + (usage.promptTokens || 0), 0),
+          completionTokens: reportedUsages.reduce((sum, usage) => sum + (usage.completionTokens || 0), 0),
+          totalTokens: reportedUsages.reduce((sum, usage) => sum + (usage.totalTokens || 0), 0)
+        }
+      : null
+  );
   // Scaffold 초안은 생성 뒤 한 번 더 거른다(llm/postFilters/scaffoldDraftFilter.ts). 고친 내용은 postFilter 에 남긴다.
   // 근거 연결(휴리스틱)은 거른 본문으로 계산되도록 normalize 전에 한다.
   const filtered =
@@ -1699,18 +1987,25 @@ export async function runSectionMissingDetection(params: {
   sectionDrafts: SectionDraft[];
   evidenceCards: EvidenceCard[];
   caseTitle?: string;
+  /** 일반 Write: 이미 묻고 답한 질문 요약. 다른 세트의 프롬프트는 이 값을 쓰지 않는다. */
+  askedQnaSummary?: string;
 },
 runtimeMeta?: ChainRuntimeMeta): Promise<{ sectionMissing: SectionMissing[]; commonMissing: CommonMissingItem[] }> {
   const chain4Prompts = chainPrompts(runtimeMeta?.promptSet).chain4;
+  const chain4UserParams: Parameters<typeof chain4Prompts.user>[0] & { askedQnaSummary?: string } = {
+    caseTitle: params.caseTitle,
+    draftSummary: buildDraftSummary(params.sectionDrafts),
+    evidenceSummary: buildTaggedEvidenceSummary(params.evidenceCards, {
+      collapseRepeats: (runtimeMeta?.promptSet || 'write') === 'write',
+      visitDateTable: (runtimeMeta?.promptSet || 'write') === 'write'
+    }),
+    rubricSummary: buildRubricSummaryForDrafts(params.sectionDrafts),
+    askedQnaSummary: params.askedQnaSummary
+  };
   const result = await callLLMWithSchema(
     Chain4MissingOutputSchema,
     chain4Prompts.system,
-    chain4Prompts.user({
-      caseTitle: params.caseTitle,
-      draftSummary: buildDraftSummary(params.sectionDrafts),
-      evidenceSummary: buildTaggedEvidenceSummary(params.evidenceCards),
-      rubricSummary: buildRubricSummaryForDrafts(params.sectionDrafts)
-    }),
+    chain4Prompts.user(chain4UserParams),
     {
       model: getModelForChain('chain4'),
       label: chainLabel('CHAIN4 missing', runtimeMeta?.promptSet),
@@ -1729,19 +2024,23 @@ export async function runQuestionGeneration(params: {
   sectionMissing: SectionMissing[];
   commonMissing: CommonMissingItem[];
   caseTitle?: string;
+  /** 일반 Write: 이미 묻고 답한 질문 요약. 다른 세트의 프롬프트는 이 값을 쓰지 않는다. */
+  askedQnaSummary?: string;
 },
 runtimeMeta?: ChainRuntimeMeta): Promise<{ commonQuestions: CommonQuestionSet[]; sectionQuestions: SectionQuestionSet[] }> {
   const chain5Prompts = chainPrompts(runtimeMeta?.promptSet).chain5;
+  const chain5UserParams: Parameters<typeof chain5Prompts.user>[0] & { askedQnaSummary?: string } = {
+    caseTitle: params.caseTitle,
+    draftSummary: buildDraftSummary(params.sectionDrafts),
+    sectionMissingSummary: buildSectionMissingSummary(params.sectionMissing),
+    commonMissingSummary: buildCommonMissingSummary(params.commonMissing),
+    rubricSummary: buildRubricSummaryForDrafts(params.sectionDrafts),
+    askedQnaSummary: params.askedQnaSummary
+  };
   const result = await callLLMWithSchema(
     Chain5QuestionOutputSchema,
     chain5Prompts.system,
-    chain5Prompts.user({
-      caseTitle: params.caseTitle,
-      draftSummary: buildDraftSummary(params.sectionDrafts),
-      sectionMissingSummary: buildSectionMissingSummary(params.sectionMissing),
-      commonMissingSummary: buildCommonMissingSummary(params.commonMissing),
-      rubricSummary: buildRubricSummaryForDrafts(params.sectionDrafts)
-    }),
+    chain5Prompts.user(chain5UserParams),
     {
       model: getModelForChain('chain5'),
       label: chainLabel('CHAIN5 questions', runtimeMeta?.promptSet),
@@ -1793,10 +2092,11 @@ runtimeMeta?: ChainRuntimeMeta): Promise<Chain6SectionUpdateOutput> {
       ? params.qnaHistory.map((item) => `- Q: ${item.question}\n  A: ${item.answer}`).join('\n')
       : '(none)';
 
+  const chain6Prompts = chainPrompts(runtimeMeta?.promptSet).chain6;
   const result = await callLLMWithSchema(
     Chain6ModelOutputSchema,
-    chain6UpdateSystemPrompt,
-    buildChain6UpdateUserPrompt({
+    chain6Prompts.system,
+    chain6Prompts.user({
       sectionId: params.sectionId,
       currentDraft: params.currentDraft,
       evidenceText,
@@ -1863,6 +2163,102 @@ runtimeMeta?: ChainRuntimeMeta): Promise<SectionAdequacyReviewOutput> {
   );
 }
 
+/**
+ * 최종 원고(CHAIN7)의 날짜 안전장치 (일반 Write, 2026-11-26).
+ *
+ * CHAIN7 은 초안 검증(CHAIN3V)을 거치지 않는다. 2026-11-26 실행에서 검증이 "초진 5일 전"으로 되돌린 문장을 CHAIN7 이 다시
+ * "2026년 8월 27일경"으로 계산해 썼다. 방문 날짜 표, 근거 본문, 섹션 초안, 질의응답 어디에도 없는 날짜는 만들어 낸 것이므로
+ * 그 문장을 섹션 초안에서 가장 가까운 문장으로 바꾼다. 가까운 문장이 없으면 섹션 전체를 초안으로 되돌린다.
+ * 초안이 없는 섹션(초록 등)은 고칠 기준이 없어 그대로 두고 기록만 남긴다.
+ */
+export function revertInventedDatesInFinalText(
+  fullTextBySection: Record<string, string>,
+  params: {
+    sectionDrafts: Array<{ sectionId: string; draftText?: string }>;
+    evidenceCards: EvidenceCard[];
+    qnaHistoryBySection?: Record<string, Array<{ question: string; answer: string }>>;
+    contributionAnswers?: Array<{ question: string; answer: string }>;
+  }
+): Record<string, string> {
+  const visitDates = collectVisitDates(params.evidenceCards);
+  if (visitDates.length === 0) return fullTextBySection;
+
+  const knownText = [
+    ...params.evidenceCards.map((card) => `${card.sourceText || ''}\n${card.normalizedText || ''}`),
+    ...params.sectionDrafts.map((draft) => draft.draftText || ''),
+    ...Object.values(params.qnaHistoryBySection || {}).flatMap((history) => (history || []).map((item) => item.answer || '')),
+    ...(params.contributionAnswers || []).map((item) => item.answer || '')
+  ].join('\n');
+  const knownDateKeys = monthDayKeysInText(knownText);
+  const inventedIn = (sentence: string) =>
+    findNonVisitDates(sentence, visitDates).filter((date) => !knownDateKeys.has(`${date.month}-${date.day}`));
+
+  const output: Record<string, string> = { ...fullTextBySection };
+  for (const [sectionId, text] of Object.entries(fullTextBySection || {})) {
+    if (typeof text !== 'string' || inventedIn(text).length === 0) continue;
+    const draftText = String(params.sectionDrafts.find((draft) => draft.sectionId === sectionId)?.draftText || '').trim();
+    if (!draftText) {
+      console.warn(`[CHAIN7 date guard ${sectionId}] invented date left as is (no section draft to fall back to)`);
+      continue;
+    }
+    const draftSentences = splitDraftSentences(draftText);
+    let wholeSectionFallback = false;
+    const rebuilt = text
+      .split(/\n+/)
+      .map((paragraph) =>
+        splitDraftSentences(paragraph)
+          .map((sentence) => {
+            if (inventedIn(sentence).length === 0) return sentence;
+            const sentenceBigrams = characterBigrams(sentence);
+            let best = '';
+            let bestScore = 0;
+            for (const candidate of draftSentences) {
+              const candidateBigrams = characterBigrams(candidate);
+              const shared = Array.from(candidateBigrams).filter((bigram) => sentenceBigrams.has(bigram)).length;
+              const score = shared / Math.max(Math.min(candidateBigrams.size, sentenceBigrams.size), 1);
+              if (score > bestScore) {
+                bestScore = score;
+                best = candidate;
+              }
+            }
+            if (bestScore >= 0.5) {
+              console.log(`[CHAIN7 date guard ${sectionId}] reverted: ${sentence.slice(0, 60)} => ${best.slice(0, 60)}`);
+              return best;
+            }
+            wholeSectionFallback = true;
+            return sentence;
+          })
+          .join(' ')
+      )
+      .join('\n');
+    if (wholeSectionFallback) {
+      console.log(`[CHAIN7 date guard ${sectionId}] section reverted to its draft`);
+      output[sectionId] = draftText;
+    } else {
+      output[sectionId] = rebuilt;
+    }
+  }
+  return output;
+}
+
+/**
+ * 핵심어 줄을 CARE 2번 항목에 맞춘다(일반 Write): 겹치는 것을 빼고, "증례보고"가 없으면 더하고, 5개를 넘으면 앞에서부터 남긴다.
+ * 핵심어가 하나도 없으면 그대로 빈 줄이다(만들어 넣지 않는다).
+ */
+export function normalizeCareKeywordLine(line: string): string {
+  const keywords = uniqueStrings(
+    String(line || '')
+      .replace(/^(?:핵심\s*단어|핵심어|키워드|keywords?)\s*[:：]\s*/i, '')
+      .split(/[,，;；]/)
+      .map((keyword) => keyword.trim())
+  );
+  if (keywords.length === 0) return '';
+  const isCaseReport = (keyword: string) => /증례\s*보고|case\s*report/i.test(keyword);
+  const caseReport = keywords.find(isCaseReport) || '증례보고';
+  const others = keywords.filter((keyword) => !isCaseReport(keyword)).slice(0, 4);
+  return [...others, caseReport].join(', ');
+}
+
 export async function runFinalManuscriptCompose(params: {
   sectionDrafts: SectionDraft[];
   evidenceCards: EvidenceCard[];
@@ -1875,12 +2271,16 @@ runtimeMeta?: ChainRuntimeMeta): Promise<FinalDraft> {
       ? params.contributionAnswers.map((item) => `- ${item.question}: ${item.answer}`).join('\n')
       : '(none)';
 
+  const chain7Prompts = chainPrompts(runtimeMeta?.promptSet).chain7;
   const result = await callLLMWithSchema(
     FinalDraftModelOutputSchema,
-    chain7SystemPrompt,
-    buildChain7UserPrompt({
+    chain7Prompts.system,
+    chain7Prompts.user({
       sectionDraftSummary: buildDraftSummary(params.sectionDrafts),
-      evidenceSummary: buildTaggedEvidenceSummary(params.evidenceCards),
+      evidenceSummary: buildTaggedEvidenceSummary(params.evidenceCards, {
+        collapseRepeats: (runtimeMeta?.promptSet || 'write') === 'write',
+        visitDateTable: (runtimeMeta?.promptSet || 'write') === 'write'
+      }),
       qnaSummary: buildQnaSummary(params.qnaHistoryBySection),
       contributionAnswersText,
       rubricSummary: buildCareRubricSummary()
@@ -1891,6 +2291,12 @@ runtimeMeta?: ChainRuntimeMeta): Promise<FinalDraft> {
       onUsage: runtimeMeta?.onUsage
     }
   );
+
+  // 일반 Write: 최종 원고가 입력 어디에도 없는 날짜를 새로 쓴 문장은 섹션 초안의 문장으로 되돌린다.
+  const guardedFullText =
+    (runtimeMeta?.promptSet || 'write') === 'write'
+      ? revertInventedDatesInFinalText(result.fullTextBySection as Record<string, string>, params)
+      : (result.fullTextBySection as Record<string, string>);
 
   const sectionTraceability = params.sectionDrafts.reduce<Record<string, { evidenceLinks: any[]; unsupportedClaims: any[] }>>(
     (acc, draft) => {
@@ -1903,12 +2309,18 @@ runtimeMeta?: ChainRuntimeMeta): Promise<FinalDraft> {
     {}
   );
 
-  const keywordSuggestions = uniqueStrings(
+  const isGeneralWriteSet = (runtimeMeta?.promptSet || 'write') === 'write';
+  const modelKeywordSuggestions = uniqueStrings(
     (result.keywordSuggestions || []).map((item) => String(item || '').trim())
   );
-  const normalizedKeywordLine =
+  const modelKeywordLine =
     String(result.fullTextBySection.KEYWORDS || '').trim() ||
-    keywordSuggestions.join(', ');
+    modelKeywordSuggestions.join(', ');
+  // 일반 Write: 핵심어를 CARE 2번 항목(2~5개, "증례보고" 포함)에 맞춘다. 프롬프트에 적어도 6개를 내는 실행이 있었다(2026-11-29).
+  const normalizedKeywordLine = isGeneralWriteSet ? normalizeCareKeywordLine(modelKeywordLine) : modelKeywordLine;
+  const keywordSuggestions = isGeneralWriteSet
+    ? uniqueStrings(normalizedKeywordLine.split(',').map((item) => item.trim()))
+    : modelKeywordSuggestions;
   // 제목 후보를 하나도 내지 않았으면 본문 TITLE 을 후보로 쓴다(내보내기·화면이 첫 후보를 제목 대체로 쓴다).
   const titleSuggestions =
     result.titleSuggestions.length > 0
@@ -1933,6 +2345,7 @@ runtimeMeta?: ChainRuntimeMeta): Promise<FinalDraft> {
     careChecklistEvaluation,
     fullTextBySection: {
       ...result.fullTextBySection,
+      ...guardedFullText,
       KEYWORDS: normalizedKeywordLine
     },
     keywordSuggestions:

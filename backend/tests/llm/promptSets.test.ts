@@ -29,6 +29,43 @@ async function run() {
   assert.equal(promptSetForCase({}), 'write');
   assert.equal(promptSetForCase(null), 'write');
 
+  // ---------------------------------------------------------------- 실험용 Write 는 고정 세트 (2026-11-26 분리)
+  // write 모드이면서 연구 세션이 달렸거나 실험용 Write 진행 상태가 있는 사례
+  assert.equal(promptSetForCase({ mode: 'write', researchState: { sessionId: 'study_S01' } } as any), 'studyWrite');
+  assert.equal(promptSetForCase({ mode: 'write', studyWrite: { interview: {} } } as any), 'studyWrite');
+  assert.equal(promptSetForCase({ researchState: { sessionId: '  ' } } as any), 'write');
+  assert.equal(promptSetForCase({ mode: 'scaffold', researchState: { sessionId: 'study_S1' } } as any), 'scaffold');
+  // 전문가 실험(2026-10, 태그 write-expert-eval-2026-10) 때의 라벨과 템플릿 해시. 이 값이 바뀌면 실험용 Write 의
+  // 분석 단계가 실험 때와 달라진 것이다. prompts/studyWriteAnalysis/ 와 prompts/common.ts 를 고치지 않는다.
+  const frozenStudyWrite: Array<[any, string, string]> = [
+    ['STUDY_WRITE_CHAIN1', 'CHAIN1:v2', '488640bea5b17d2d12330b341a28b2b8da353ba833fbccdef921888e1c3f2baa'],
+    ['STUDY_WRITE_CHAIN2', 'CHAIN2:v2', '3e5de0bc978e47a663fdbe5482c745eb1137e032975b766c6667e44846370ded'],
+    ['STUDY_WRITE_CHAIN3', 'CHAIN3:v2', '45ee920c9730031e9fb9eb8df045ce18173a5a91f5a712c0a4d5985f914d3950'],
+    ['STUDY_WRITE_CHAIN4', 'CHAIN4:v2', '057f0599dc67f6a3c2350009457a40a8de615077faa1cd4ecfbdde62c3abfc02'],
+    ['STUDY_WRITE_CHAIN5', 'CHAIN5:v2', '72045cda4833d09f5d2065c9f08c0da2ec94a7c6e6ba080b5ee87ee37e4a36c5'],
+    ['STUDY_WRITE_CHAIN6', 'CHAIN6:v3', '63cb7da4aedf4433a60c738485cb0bf5c110cdc4c4a96412ac275d8286cd2bae'],
+    ['STUDY_WRITE_CHAIN7', 'CHAIN7:v2', 'd6ace42f5985e0a8621f3d34406e540480177edbd2ee9df6c515d131cf893f45'],
+    ['STUDY_WRITE_REVIEW', 'REVIEW:v2', 'aae0fb04ec7054c6157fed235ce130d42a5f49f8d5d5dbcbfe6a216106649231'],
+    // 실험용 Write 전용 체인(질문·초안·수정·점검). prompts/common.ts 를 함께 쓰므로 여기서 같이 고정한다.
+    ['SW_Q2', 'SW-Q2:v4', 'd50ca8418d71c3bbdf131faff678567f886fc243575c2a182a51af3c1a80da2f'],
+    ['SW_D', 'SW-D:v9', '52f22c3b4a36043b8db19e950f21837b77c8dd6fa33070109ef357782c60dd22'],
+    ['SW_R', 'SW-R:v9', '125d4234baf75a32f44407034bb111b67f223cbcb2620ec23bdeb69a45fedaf1'],
+    ['SW_C', 'SW-C:v3', 'f5d8abe0dbfabbe847da8aa137247b67c055491bf4c1edb0394a9e7c2336b522']
+  ];
+  for (const [key, label, hash] of frozenStudyWrite) {
+    assert.equal(promptVersionLabel(key), label, `${key} 라벨`);
+    assert.equal(promptTemplateHash(key), hash, `${key} 템플릿 해시`);
+  }
+  assert.equal(promptKeyForChainName('CHAIN1', 'studyWrite'), 'STUDY_WRITE_CHAIN1');
+  assert.equal(promptKeyForChainName('CHAIN7', 'studyWrite'), 'STUDY_WRITE_CHAIN7');
+  assert.equal(promptKeyForChainName('REVIEW:TIMELINE', 'studyWrite'), 'STUDY_WRITE_REVIEW');
+  const studyWriteSet = chainPrompts('studyWrite');
+  for (const key of ['chain1', 'chain2', 'chain3', 'chain4', 'chain5', 'review', 'chain6', 'chain7'] as const) {
+    assert.notEqual(studyWriteSet[key].user, chainPrompts('write')[key].user, `${key}: 실험용 Write 는 고정 사본을 써야 한다`);
+  }
+  // 호출 라벨은 실험 때와 같다(접미사 없음)
+  assert.equal(chainLabel('CHAIN1 extraction', 'studyWrite'), 'CHAIN1 extraction');
+
   // ---------------------------------------------------------------- 두 세트는 서로 다른 모듈이다
   const write = chainPrompts('write');
   const scaffold = chainPrompts('scaffold');

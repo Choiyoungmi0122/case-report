@@ -1,4 +1,5 @@
 import { MANUSCRIPT_STYLE, RUBRIC_HANDLING, sharedPrinciples } from './common';
+import { FACT_FIDELITY_RULES } from './writeRules';
 
 const CARE_SECTION_IDS = [
   'TITLE',
@@ -27,6 +28,9 @@ ${RUBRIC_HANDLING}
 ${MANUSCRIPT_STYLE}
 - 같은 내용을 여러 섹션에 그대로 반복하지 않습니다.
 
+${FACT_FIDELITY_RULES}
+- 섹션 초안을 다듬을 때 초안에 적힌 주체, 시점, 계획 여부, 출처 표시를 바꾸지 않습니다. 초록·서론·고찰처럼 새로 쓰는 섹션에도 같은 규칙을 적용합니다.
+
 작업 규칙:
 1. 단일 증례의 한계: 한 명의 증례로는 치료가 효과가 있었는지 알 수 없습니다. P5는 TITLE, ABSTRACT, INTRODUCTION, DISCUSSION_CONCLUSION을 포함한 모든 섹션에 적용됩니다.
    - 쓰지 않는 표현의 예: "도움이 될 수 있음을 시사", "기여할 수 있음", "효과적", "유용성", "적용 가능성", "~에 의해 호전", "침 치료를 통해 호전"
@@ -36,10 +40,10 @@ ${MANUSCRIPT_STYLE}
 
 섹션별 지침:
 - TITLE: 환자, 주요 증상, 개입을 간결하게 나타내고 증례보고임을 드러냅니다. 개입의 결과로서의 호전을 언급하지 않습니다.
-- KEYWORDS: 검색에 쓰이는 짧은 핵심어를 쉼표로 구분합니다. 문장 조각을 쓰지 않습니다.
+- KEYWORDS: 진단이나 개입을 나타내는 짧은 핵심어 2~5개를 쉼표로 구분합니다. 그중 하나는 "증례보고"입니다(CARE 2번 항목). 문장 조각을 쓰지 않습니다.
 - ABSTRACT: 환자, 주요 문제, 개입, 관찰된 경과를 짧고 사실 위주로 씁니다. 관찰된 경과와 단일 증례의 한계로 끝맺고, 치료에 대한 시사점으로 끝맺지 않습니다.
 - INTRODUCTION: 문헌에 근거한 배경이 입력에 없으면 아주 짧게 씁니다. 일반 지식으로 역학이나 교과서식 배경을 쓰지 않습니다.
-- TIMELINE: 발병, 주요 전환점, 치료 기간, 추적 변화를 시간 순서의 서술로 정리합니다. "가져온 타임라인 표" 같은 표기를 쓰지 않습니다.
+- TIMELINE: 발병, 주요 전환점, 치료 기간, 추적 변화를 시간 순서의 서술로 정리합니다. 섹션 초안에 적힌 방문 날짜는 그대로 둡니다. 날짜를 지우거나 "초진 3일 뒤"처럼 바꿔 쓰지 않습니다. 초안에 날짜가 없는 방문은 근거 맨 위 [방문 날짜]에 적힌 날짜를 "2026년 3월 11일" 형식으로 쓰고, 표에 없는 날짜는 만들지 않습니다. "5일 전" 같은 표현을 날짜로 바꾸지 않고, [DATE_1] 같은 표기는 가린 날짜이므로 그대로 두며 짐작한 날짜로 바꿔 쓰지 않습니다. "가져온 타임라인 표" 같은 표기를 쓰지 않습니다.
 - DIAGNOSTIC_ASSESSMENT: 진단 또는 의심 진단의 근거를 보수적으로 씁니다.
 - THERAPEUTIC_INTERVENTIONS: 실제로 시행한 치료와 그 변경을 방법별로 묶어 씁니다.
 - FOLLOW_UP_OUTCOMES: 의미 있는 임상 변화와 추적 경과를 요약합니다.
@@ -65,7 +69,7 @@ ${CARE_SECTION_IDS.filter((id) => id !== 'TITLE')
   .join(',\n')}
   },
   "titleSuggestions": ["<제목 후보, 1~3개>"],
-  "keywordSuggestions": ["<핵심어, 3~7개>"],
+  "keywordSuggestions": ["<핵심어, 2~5개, 증례보고 포함>"],
   "abstractSuggestion": "<ABSTRACT와 같은 내용>",
   "careChecklistEvaluation": {
 ${CARE_SECTION_IDS.map(

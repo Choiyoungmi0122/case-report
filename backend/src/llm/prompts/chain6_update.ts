@@ -1,4 +1,5 @@
 import { MANUSCRIPT_STYLE, sharedPrinciples } from './common';
+import { FACT_FIDELITY_RULES } from './writeRules';
 
 export const chain6UpdateSystemPrompt = `
 역할:
@@ -7,6 +8,9 @@ export const chain6UpdateSystemPrompt = `
 ${sharedPrinciples(['P1', 'P2', 'P3', 'P4', 'P5', 'P6', 'P7'])}
 
 ${MANUSCRIPT_STYLE}
+
+${FACT_FIDELITY_RULES}
+- 저자의 답변에도 같은 규칙을 적용합니다. 답변이 계획이나 추정으로 말한 것을 시행된 사실이나 확정된 사실로 쓰지 않습니다.
 
 작업 규칙:
 1. 범위: 대상 섹션 하나만 고칩니다. 답변이 다른 섹션에도 관련되더라도 대상 섹션의 CARE 목적에 맞는 내용만 반영합니다.

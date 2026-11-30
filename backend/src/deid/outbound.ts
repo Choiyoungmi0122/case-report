@@ -1,6 +1,7 @@
 import { deidentifyEMR, createDeidReplacementContext } from './index';
 import { HIGH_RISK_RESIDUAL_REGEXES } from './rules';
 import { DeidReplacementContext, PHIType, RiskLevel } from './types';
+import { VisitDate } from '../utils/visitDates';
 
 /**
  * Privacy boundary for every external AI call.
@@ -133,19 +134,64 @@ export async function deidentifyQnaForOutbound(
  */
 export async function deidentifyDraftsForOutbound<T extends { draftText?: string }>(
   drafts: T[],
-  sharedContext?: DeidReplacementContext
+  sharedContext?: DeidReplacementContext,
+  options: { keepVisitDates?: VisitDate[] } = {}
 ): Promise<T[]> {
   const context = sharedContext || createOutboundDeidContext();
   const result: T[] = [];
+  const keepVisitDates = options.keepVisitDates || [];
 
   for (const draft of drafts || []) {
+    if (keepVisitDates.length === 0) {
+      result.push({
+        ...draft,
+        draftText: await deidentifyOutboundField(draft?.draftText, context)
+      });
+      continue;
+    }
+    const shielded = shieldVisitDates(String(draft?.draftText ?? ''), keepVisitDates);
     result.push({
       ...draft,
-      draftText: await deidentifyOutboundField(draft?.draftText, context)
+      draftText: shielded.restore(await deidentifyOutboundField(shielded.text, context))
     });
   }
 
   return result;
+}
+
+/**
+ * 일반 Write 타임라인(2026-11-26): 초안에 쓴 **방문 날짜**만 가리지 않고 내보낸다.
+ *
+ * 방문 날짜는 입력 화면의 날짜 칸 값으로, CHAIN1 부터 이미 모델에 보내고 있다(2026-10-05 결정: 외부 전송 유지).
+ * 초안에 그 날짜가 쓰여 있어도 여기서 다시 가리면 최종 원고에 "(일자 비식별)"로 나온다. 그래서 그 사례의 방문 날짜와
+ * 정확히 같은 날짜만 통과시킨다. 다른 날짜(기록 본문의 날짜, 사용자가 답변·초안에 적은 날짜)는 지금처럼 가린다.
+ *
+ * 방법: 가리기 전에 방문 날짜를 `[VISITDATE_n]` 표기로 바꿔 두고(기존 표기는 탐지기가 건너뛴다), 가린 뒤 되돌린다.
+ * 이 표기는 이 함수 밖으로 나가지 않는다.
+ */
+function shieldVisitDates(text: string, dates: VisitDate[]): { text: string; restore: (value: string) => string } {
+  const originals: string[] = [];
+  let shielded = text;
+  const swap = (pattern: RegExp) => {
+    shielded = shielded.replace(pattern, (match) => {
+      originals.push(match);
+      return `[VISITDATE_${originals.length}]`;
+    });
+  };
+  // 연도가 붙은 표기를 먼저 바꾼다. 그래야 "2025년 9월 1일"의 "9월 1일"이 방문 날짜(2026년 9월 1일)로 잘못 통과하지 않는다.
+  for (const { year, month, day } of dates) {
+    swap(new RegExp(`(?<!\\d)${year}\\s*년\\s*0?${month}\\s*월\\s*0?${day}\\s*일`, 'g'));
+    swap(new RegExp(`(?<!\\d)${year}([./-])0?${month}\\1(?:0)?${day}(?!\\d)`, 'g'));
+  }
+  // 연도 없는 표기("9월 1일")는 앞에 다른 연도가 붙어 있지 않을 때만.
+  for (const { month, day } of dates) {
+    swap(new RegExp(`(?<!\\d)(?<!년\\s{0,3})0?${month}\\s*월\\s*0?${day}\\s*일`, 'g'));
+  }
+  return {
+    text: shielded,
+    restore: (value: string) =>
+      value.replace(/\[VISITDATE_(\d+)\]/g, (match, index) => originals[Number(index) - 1] ?? match)
+  };
 }
 
 export async function deidentifyQnaMapForOutbound(

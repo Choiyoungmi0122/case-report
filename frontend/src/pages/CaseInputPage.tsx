@@ -159,6 +159,21 @@ function createEmptyVisit(type: '초진' | '재진' = '초진'): Visit {
   };
 }
 
+/** 방문 날짜가 모두 있고 앞 방문이 뒤 방문보다 늦은 곳이 없으면 true. 날짜가 비었거나 읽을 수 없으면 판단하지 않는다(true). */
+function isChronologicalVisitOrder(visits: Array<{ date?: string }>): boolean {
+  const times = visits.map((visit) => Date.parse(String(visit.date || '')));
+  if (times.some((time) => Number.isNaN(time))) return true;
+  return times.every((time, index) => index === 0 || time >= times[index - 1]);
+}
+
+/** 날짜가 빠른 방문부터. 같은 날짜는 입력한 순서를 지킨다. */
+function sortVisitsByDate<T extends { date?: string }>(visits: T[]): T[] {
+  return visits
+    .map((visit, index) => ({ visit, index, time: Date.parse(String(visit.date || '')) }))
+    .sort((left, right) => left.time - right.time || left.index - right.index)
+    .map((item) => item.visit);
+}
+
 function getHomePath(mode: CaseMode, researchMode = false) {
   if (researchMode) return getStudyBasePath(mode);
   return mode === 'scaffold' ? '/scaffold' : '/write';
@@ -1206,7 +1221,19 @@ export default function CaseInputPage({ mode = 'write', scaffoldVersion = 'v1' }
 
     try {
       validateVisits(visits);
-      const normalizedVisits = normalizeVisits(visits);
+      // 일반 Write: 방문 날짜가 시간 순서가 아니면(예: 최근 방문부터 붙여 넣음) 분석 전에 알리고 정렬을 제안한다.
+      // 순서가 뒤집힌 채 분석하면 경과가 거꾸로 읽힌다(전문가 실험 S09). 실험용 화면과 Scaffold 는 그대로 둔다.
+      let visitsToSubmit = visits;
+      if (mode === 'write' && !researchMode && !isChronologicalVisitOrder(visits)) {
+        const sortNow = window.confirm(
+          '방문 날짜가 시간 순서대로 입력되지 않았습니다.\n\n[확인] 날짜가 빠른 방문부터 오도록 정렬한 뒤 분석합니다.\n[취소] 입력한 순서 그대로 분석합니다.'
+        );
+        if (sortNow) {
+          visitsToSubmit = sortVisitsByDate(visits);
+          setVisits(visitsToSubmit);
+        }
+      }
+      const normalizedVisits = normalizeVisits(visitsToSubmit);
       let caseId = currentDraftCaseId;
 
       if (caseId) {

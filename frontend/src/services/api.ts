@@ -1131,8 +1131,29 @@ export interface SectionUiHints {
   hideStartButton: boolean;
 }
 
+/** 일반 Write 의 투고용 CARE 체크리스트 한 줄 (backend/src/config/careChecklistItems.ts). */
+export interface CareItemChecklistEntry {
+  code: string;
+  topic: string;
+  label: string;
+  status: 'REPORTED' | 'PARTIAL' | 'NOT_REPORTED' | 'CHECK';
+  sectionId: string;
+  quote: string;
+  note: string;
+}
+
+export interface CareItemChecklist {
+  items: CareItemChecklistEntry[];
+  generatedAt: string;
+  promptVersion: string;
+  model: string;
+}
+
 export interface FinalDraft {
   fullTextBySection: Record<string, string>;
+  /** 일반 Write 에서만 생긴다. 예전 최종 원고와 실험용 Write 에는 없다. */
+  careItemChecklist?: CareItemChecklist | null;
+  generationMetadata?: { model?: string } | null;
   titleSuggestions: string[];
   keywordSuggestions?: string[];
   abstractSuggestion: string;

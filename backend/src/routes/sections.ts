@@ -23,6 +23,7 @@ import { runSectionAdequacyReview, runSectionDraftUpdate } from '../llm/chains';
 import { getRelevantEvidence } from '../llm/evidenceScope';
 import { buildQuestionStateCacheEntries, refreshQuestionState } from '../questions/questionState';
 import { promptSetForCase } from '../llm/promptSets';
+import { collectAskedQna } from '../questions/writeQuestionFilters';
 
 const router = express.Router();
 const caseModel = new CaseModel();
@@ -897,6 +898,7 @@ router.post('/:id/sections/:sectionId/next', async (req: Request, res: Response)
       question: outboundQuestion,
       answer: outboundAnswer
     }, {
+      promptSet: promptSetForCase(anyCase),
       onUsage: (usage) => {
         chain6Usage = usage;
       }
@@ -918,12 +920,21 @@ router.post('/:id/sections/:sectionId/next', async (req: Request, res: Response)
 
     let chain4Usage: any = null;
     let chain5Usage: any = null;
+    // 일반 Write: 지금까지 묻고 답한 질문(방금 답한 것 포함)을 넘겨 같은 질문이 다시 나오지 않게 한다.
+    const askedQna =
+      promptSetForCase(anyCase) === 'write'
+        ? collectAskedQna([
+            ...(await caseModel.getAllInteractions(id)).filter((item) => item.sectionId !== section),
+            { sectionId: section, qnaHistory }
+          ])
+        : undefined;
     const globalState = await refreshQuestionState({
       sectionDrafts,
       sectionStates,
       evidenceCards,
       caseTitle: case_.title,
       caseData: anyCase,
+      askedQna,
       onChain4Usage: (usage) => {
         chain4Usage = usage;
       },

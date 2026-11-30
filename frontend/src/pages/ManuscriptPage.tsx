@@ -21,7 +21,21 @@ import {
 import { renderClinicalAnonymizedText } from '../utils/publicationRenderer';
 import { createResearchEventId, logResearchEvent } from '../utils/research';
 import { SECTION_NAMES } from '../utils/uiLabels';
+import {
+  AI_CHECKLIST_NOTICE_LINE,
+  AI_DISCLOSURE_GUIDE_LINE,
+  AI_DRAFT_NOTICE_LINES,
+  AI_DRAFT_NOTICE_TITLE,
+  buildAiUseDisclosure
+} from '../utils/aiUseNotice';
 import './ManuscriptPage.css';
+
+const CARE_ITEM_STATUS_LABELS: Record<string, string> = {
+  REPORTED: '보고됨',
+  PARTIAL: '일부 보고',
+  NOT_REPORTED: '없음',
+  CHECK: '확인 필요'
+};
 
 const QUESTION_STAGE_SECTIONS = [
   'PATIENT_INFORMATION',
@@ -116,6 +130,7 @@ export default function ManuscriptPage({ studyMode = false }: { studyMode?: bool
   const [isPendingTermModalOpen, setIsPendingTermModalOpen] = useState(false);
   const [exportMode, setExportMode] = useState<ExportMode>('final_manuscript');
   const [exportLayout, setExportLayout] = useState<ExportLayout>('one_paragraph');
+  const [copiedDisclosure, setCopiedDisclosure] = useState<'ko' | 'en' | null>(null);
   const [isExporting, setIsExporting] = useState(false);
   const [isEndingSession, setIsEndingSession] = useState(false);
   const [isExportingResearch, setIsExportingResearch] = useState(false);
@@ -416,6 +431,28 @@ export default function ManuscriptPage({ studyMode = false }: { studyMode?: bool
       }))
       .filter((section) => section.status && section.status !== 'FULFILLED');
   }, [finalDraft]);
+
+  // 일반 Write 에만 보인다. 실험용 Write(연구 세션이 달린 사례)의 화면은 바꾸지 않는다.
+  const isGeneralWrite = !studyMode && !caseData?.researchState?.sessionId;
+  const aiDisclosure = useMemo(
+    () => buildAiUseDisclosure(finalDraft?.generationMetadata?.model),
+    [finalDraft?.generationMetadata?.model]
+  );
+  const careItemChecklist = isGeneralWrite && finalDraft?.careItemChecklist?.items?.length ? finalDraft.careItemChecklist : null;
+  const careItemCounts = useMemo(() => {
+    const counts: Record<string, number> = { REPORTED: 0, PARTIAL: 0, NOT_REPORTED: 0, CHECK: 0 };
+    for (const entry of careItemChecklist?.items || []) counts[entry.status] = (counts[entry.status] || 0) + 1;
+    return counts;
+  }, [careItemChecklist]);
+  const handleCopyDisclosure = async (language: 'ko' | 'en') => {
+    try {
+      await navigator.clipboard.writeText(aiDisclosure[language]);
+      setCopiedDisclosure(language);
+      window.setTimeout(() => setCopiedDisclosure(null), 2000);
+    } catch {
+      setCopiedDisclosure(null);
+    }
+  };
 
   const hasProgressivePreview = !finalDraft && questionStageSections.length > 0;
   const isComposeInFlight =
@@ -862,6 +899,14 @@ export default function ManuscriptPage({ studyMode = false }: { studyMode?: bool
                     {section.label}
                   </a>
                 ))}
+                {careItemChecklist ? (
+                  <>
+                    <div className="manuscript-toc-group-label">투고 준비</div>
+                    <a href="#section-CARE-CHECKLIST" className="manuscript-toc-link">
+                      CARE 체크리스트
+                    </a>
+                  </>
+                ) : null}
               </nav>
             </div>
 
@@ -923,6 +968,31 @@ export default function ManuscriptPage({ studyMode = false }: { studyMode?: bool
               ) : null}
             </header>
 
+            {isGeneralWrite ? (
+              <div className="manuscript-ai-notice" role="note">
+                <strong>{AI_DRAFT_NOTICE_TITLE}</strong>
+                {AI_DRAFT_NOTICE_LINES.map((line) => (
+                  <p key={line}>{line}</p>
+                ))}
+                <details className="manuscript-ai-disclosure">
+                  <summary>투고할 때 쓰는 AI 사용 고지 예시 문구</summary>
+                  <p>{AI_DISCLOSURE_GUIDE_LINE}</p>
+                  {(['ko', 'en'] as const).map((language) => (
+                    <div key={language} className="manuscript-ai-disclosure-item">
+                      <div className="manuscript-ai-disclosure-text">{aiDisclosure[language]}</div>
+                      <button
+                        type="button"
+                        className="btn-copy-disclosure"
+                        onClick={() => void handleCopyDisclosure(language)}
+                      >
+                        {copiedDisclosure === language ? '복사됨' : language === 'ko' ? '국문 복사' : '영문 복사'}
+                      </button>
+                    </div>
+                  ))}
+                </details>
+              </div>
+            ) : null}
+
             <div className="manuscript-generation-note">
               제목, 키워드, 초록, 서론, 논의 및 결론은 본문 섹션 초안을 바탕으로 자동
               생성됩니다. 본문 초안을 먼저 보여주고, 최종 생성이 끝나면 전체 원고가 최신
@@ -980,7 +1050,7 @@ export default function ManuscriptPage({ studyMode = false }: { studyMode?: bool
 
               {finalStageSections.length > 0 ? (
                 finalStageSections.map((section) => (
-                  <section id={`#section-${section.id}`} key={section.id} className="manuscript-section">
+                  <section id={`section-${section.id}`} key={section.id} className="manuscript-section">
                     <div className="manuscript-section-heading">
                       <div className="manuscript-section-heading-text">
                         <h2>{section.label}</h2>
@@ -1072,6 +1142,74 @@ export default function ManuscriptPage({ studyMode = false }: { studyMode?: bool
                     </div>
                   </section>
                 ))}
+              </section>
+            ) : null}
+
+            {careItemChecklist ? (
+              <section id="section-CARE-CHECKLIST" className="manuscript-stage-block">
+                <div className="manuscript-stage-header">
+                  <h2>투고용 CARE 체크리스트</h2>
+                  <p>
+                    CARE 체크리스트(2013)의 세부 항목 {careItemChecklist.items.length}개가 이 원고에 적혀 있는지와 적힌 위치입니다.
+                    Word 저장에서 &lsquo;최종 원고 Word + CARE 체크리스트&rsquo;를 고르면 같은 표가 문서 끝에 실립니다.
+                  </p>
+                </div>
+                <div className="manuscript-checklist-summary">
+                  <span className="care-item-pill care-item-pill-REPORTED">보고됨 {careItemCounts.REPORTED}</span>
+                  <span className="care-item-pill care-item-pill-PARTIAL">일부 보고 {careItemCounts.PARTIAL}</span>
+                  <span className="care-item-pill care-item-pill-NOT_REPORTED">없음 {careItemCounts.NOT_REPORTED}</span>
+                  <span className="care-item-pill care-item-pill-CHECK">확인 필요 {careItemCounts.CHECK}</span>
+                </div>
+                <p className="manuscript-checklist-caveat">
+                  {AI_CHECKLIST_NOTICE_LINE} 최종 원고를 만든 시점
+                  {careItemChecklist.generatedAt ? `(${new Date(careItemChecklist.generatedAt).toLocaleString()})` : ''}의
+                  본문 기준이며, 그 뒤에 고친 내용은 &lsquo;최신 초안으로 다시 생성&rsquo;을 눌러야 반영됩니다.
+                </p>
+                <div className="manuscript-checklist-table-wrap">
+                  <table className="manuscript-checklist-table">
+                    <thead>
+                      <tr>
+                        <th>번호</th>
+                        <th>주제</th>
+                        <th>항목</th>
+                        <th>보고 여부</th>
+                        <th>원고에서의 위치</th>
+                        <th>비고</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {careItemChecklist.items.map((entry) => (
+                        <tr key={entry.code}>
+                          <td>{entry.code}</td>
+                          <td>{entry.topic}</td>
+                          <td>{entry.label}</td>
+                          <td>
+                            <span className={`care-item-pill care-item-pill-${entry.status}`}>
+                              {CARE_ITEM_STATUS_LABELS[entry.status] || entry.status}
+                            </span>
+                          </td>
+                          <td>
+                            {entry.sectionId ? (
+                              <>
+                                <a href={`#section-${entry.sectionId}`} className="manuscript-checklist-location">
+                                  {getSectionLabel(entry.sectionId)}
+                                </a>
+                                {entry.quote ? (
+                                  <div className="manuscript-checklist-quote">
+                                    &ldquo;{renderClinicalAnonymizedText(entry.quote)}&rdquo;
+                                  </div>
+                                ) : null}
+                              </>
+                            ) : (
+                              '-'
+                            )}
+                          </td>
+                          <td>{entry.note || '-'}</td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
               </section>
             ) : null}
           </div>

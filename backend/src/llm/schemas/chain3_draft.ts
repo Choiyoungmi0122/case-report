@@ -1,5 +1,6 @@
 import { z } from 'zod';
 import { CareSectionCoerced, CareSectionEnum } from './common';
+import { DraftVerificationSchema } from './chain3_verify';
 
 export const SectionEvidenceLinkSchema = z.object({
   sentence: z.string(),
@@ -51,7 +52,9 @@ export const SectionDraftSchema = z.object({
       flaggedNumbers: z.array(z.string()),
       flaggedMetaSentences: z.array(z.string())
     })
-    .optional()
+    .optional(),
+  /** 일반 Write 초안 검증 기록(CHAIN3V). 검증을 돌린 초안에만 있다. llm/prompts/chain3_verify.ts */
+  verification: DraftVerificationSchema.optional()
 });
 
 export const Chain3OutputSchema = z.object({

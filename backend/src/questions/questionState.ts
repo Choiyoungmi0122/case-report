@@ -13,11 +13,13 @@
 import { performance } from 'node:perf_hooks';
 import { CareSection } from '../types';
 import { createOutboundDeidContext, deidentifyDraftsForOutbound, deidentifyOutboundField } from '../deid/outbound';
+import { collectVisitDates } from '../utils/visitDates';
 import { buildChainCacheEntry, hasChainCacheHit, hashJoinedParts } from '../optimization/chainRuntime';
 import { runQuestionGeneration, runSectionMissingDetection } from '../llm/chains';
 import { getEvidenceForSections } from '../llm/evidenceScope';
 import { CommonQuestionCategory } from '../llm/schemas/chain4_missing';
 import { PromptSet, promptSetForCase } from '../llm/promptSets';
+import { AskedQna, buildAskedQnaSummary, filterWriteQuestionResults } from './writeQuestionFilters';
 
 export const CORE_AI_SECTIONS: CareSection[] = [
   CareSection.PATIENT_INFORMATION,
@@ -47,6 +49,11 @@ export interface RefreshQuestionStateParams {
   onChain5Usage?: (usage: any) => void;
   /** 없으면 caseData.mode 로 정한다 */
   promptSet?: PromptSet;
+  /**
+   * 이미 묻고 답한 질문(섹션별·공통). 일반 Write 세트에서만 쓴다: CHAIN4·CHAIN5 입력에 넣고, 같은 질문이 다시
+   * 나오면 코드로 거른다(questions/writeQuestionFilters.ts). Scaffold·실험용 Write 는 무시한다.
+   */
+  askedQna?: AskedQna[];
 }
 
 export interface QuestionStateCacheMeta {
@@ -85,10 +92,15 @@ export function buildQuestionStateInputHash(params: {
   sectionStates: any[];
   evidenceCards: any[];
   caseTitle?: string;
+  askedQna?: AskedQna[];
 }) {
   const scopedEvidence = getQuestionScopeEvidence(params.sectionDrafts, params.evidenceCards);
   return hashJoinedParts([
     params.caseTitle || '',
+    // 이미 물은 질문이 있을 때만 넣는다. 없으면 이전과 같은 해시가 나와 기존 캐시가 그대로 맞는다.
+    ...(params.askedQna && params.askedQna.length > 0
+      ? ['::asked::', ...params.askedQna.map((item) => [item.sectionId, item.question, item.answer].join('|'))]
+      : []),
     '::drafts::',
     ...(params.sectionDrafts || [])
       .filter((draft) => COMMON_QUESTION_SECTIONS.includes(draft.sectionId))
@@ -181,7 +193,10 @@ export function applyQuestionResultsToStates(params: {
 export async function refreshQuestionState(params: RefreshQuestionStateParams): Promise<RefreshQuestionStateResult> {
   const startedAt = new Date().toISOString();
   const promptSet: PromptSet = params.promptSet || promptSetForCase(params.caseData);
-  const inputHash = buildQuestionStateInputHash(params);
+  // 답변 이력은 일반 Write 세트에서만 쓴다. 다른 세트는 해시·입력·결과가 이전과 같다.
+  const askedQna = promptSet === 'write' ? params.askedQna || [] : [];
+  const askedQnaSummary = promptSet === 'write' ? buildAskedQnaSummary(askedQna) : undefined;
+  const inputHash = buildQuestionStateInputHash({ ...params, askedQna });
   const canReuse =
     params.caseData &&
     hasChainCacheHit(params.caseData, 'CHAIN4', inputHash) &&
@@ -233,25 +248,64 @@ export async function refreshQuestionState(params: RefreshQuestionStateParams): 
   // before CHAIN4/CHAIN5 send them out.
   const outboundContext = createOutboundDeidContext();
   const outboundTitle = await deidentifyOutboundField(params.caseTitle, outboundContext);
-  const outboundDrafts = await deidentifyDraftsForOutbound(commonQuestionDrafts, outboundContext);
+  // 일반 Write: 초안에 쓴 방문 날짜는 가리지 않는다(타임라인). 다른 날짜와 다른 세트는 지금까지와 같다.
+  const outboundDrafts = await deidentifyDraftsForOutbound(commonQuestionDrafts, outboundContext, {
+    keepVisitDates: promptSet === 'write' ? collectVisitDates(params.evidenceCards) : []
+  });
 
   const chain4StartedAt = performance.now();
-  const missingResult = await runSectionMissingDetection(
-    { sectionDrafts: outboundDrafts, evidenceCards: scopedEvidenceCards, caseTitle: outboundTitle },
+  const rawMissingResult = await runSectionMissingDetection(
+    { sectionDrafts: outboundDrafts, evidenceCards: scopedEvidenceCards, caseTitle: outboundTitle, askedQnaSummary },
     { onUsage: params.onChain4Usage, promptSet }
   );
+  // 일반 Write: 가린 값([DATE_1] 등)을 "빠진 정보"로 본 항목은 질문으로 넘기지 않는다.
+  let missingResult = rawMissingResult;
+  if (promptSet === 'write') {
+    const filtered = filterWriteQuestionResults({
+      sectionMissing: rawMissingResult.sectionMissing,
+      commonMissing: rawMissingResult.commonMissing,
+      sectionQuestions: [],
+      commonQuestions: []
+    });
+    missingResult = {
+      sectionMissing: filtered.sectionMissing,
+      commonMissing: filtered.commonMissing
+    } as typeof rawMissingResult;
+  }
   const chain4DurationMs = Math.round((performance.now() - chain4StartedAt) * 100) / 100;
 
   const chain5StartedAt = performance.now();
-  const questionResult = await runQuestionGeneration(
+  const rawQuestionResult = await runQuestionGeneration(
     {
       sectionDrafts: outboundDrafts,
       sectionMissing: missingResult.sectionMissing,
       commonMissing: missingResult.commonMissing,
-      caseTitle: outboundTitle
+      caseTitle: outboundTitle,
+      askedQnaSummary
     },
     { onUsage: params.onChain5Usage, promptSet }
   );
+  // 일반 Write: 이미 물은 질문, 공통 질문과 겹치는 섹션 질문, 비식별 표기가 든 질문, 상한을 넘는 질문을 거른다.
+  let questionResult = rawQuestionResult;
+  if (promptSet === 'write') {
+    const filtered = filterWriteQuestionResults({
+      sectionMissing: [],
+      commonMissing: [],
+      sectionQuestions: rawQuestionResult.sectionQuestions,
+      commonQuestions: rawQuestionResult.commonQuestions,
+      askedQna
+    });
+    if (filtered.dropped.length > 0) {
+      console.log(
+        `[CHAIN5 filter] dropped ${filtered.dropped.length}: ` +
+          filtered.dropped.map((item) => `${item.where}/${item.reason}`).join(', ')
+      );
+    }
+    questionResult = {
+      sectionQuestions: filtered.sectionQuestions,
+      commonQuestions: filtered.commonQuestions
+    } as typeof rawQuestionResult;
+  }
   const chain5DurationMs = Math.round((performance.now() - chain5StartedAt) * 100) / 100;
 
   applyQuestionResultsToStates({

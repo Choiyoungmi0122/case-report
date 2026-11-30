@@ -38,3 +38,16 @@ CHAIN6(답변 반영)·CHAIN7(최종 원고)·SW-*는 Write에서만 쓰므로 S
 2026-10-12까지 가짜 OpenAI 클라이언트를 쓰는 테스트도 비용 기록 파일 `backend/data/llm_usage.jsonl`에 기록을 남겼다. 이런 기록은 소요 시간이 50ms 미만이고 토큰이 1~15개인 것으로, 2026-10-12 기준 72건이다. 파일은 지우거나 고치지 않았다. 세션별 비용을 셀 때 이 기록을 빼야 한다.
 
 이제 `__setOpenAIClientForTests`로 가짜 클라이언트를 끼운 동안과 `LLM_USAGE_LOG_DISABLED=1`일 때는 기록하지 않는다. OpenAI 모듈 자체를 바꾸는 두 테스트(`tests/privacy/outboundPayload.test.ts`, `highRiskGate.test.ts`)는 이 환경변수를 켠다.
+
+## 5. 실험용 Write 분리 (2026-11-26)
+
+일반 Write 를 따로 발전시키기 위해, 실험용 Write 사례가 분석 단계에서 쓰던 CHAIN1~7·검토 프롬프트를 고정 사본으로 뗐다.
+
+- 세 번째 세트 `studyWrite`: `backend/src/llm/prompts/studyWriteAnalysis/`. 본문은 전문가 실험(2026-10, 태그 `write-expert-eval-2026-10`) 때와 같다.
+- 판정: write 모드이면서 연구 세션(`researchState.sessionId`)이 달렸거나 `studyWrite` 상태가 있는 사례(`promptSetForCase`).
+- 레지스트리 키는 `STUDY_WRITE_CHAIN1~7`, `STUDY_WRITE_REVIEW`이고 라벨은 실험 때와 같은 `CHAIN1:v2` 형식이다. 템플릿 해시·캐시 지문이 실험 때와 같아 기존 사례의 캐시와 미리 돌린 분석이 그대로 맞는다.
+- `prompts/common.ts`는 SW-* 와 고정 사본이 함께 쓰므로 고치지 않는다. 일반 Write 에만 더하는 규칙은 `prompts/writeRules.ts`.
+- 이제 1절 표의 "Write" 줄은 일반 Write 만 가리킨다. 실험용 Write 의 SW-* 체인은 그대로다.
+- 3절 규칙 4의 테스트 목록에 `test:write-questions`, `test:write-draft-verify`, `test:write-visit-dates`, `test:write-care-checklist`, `test:deid-forms`를 더한다.
+- `deid/outbound.ts`의 `deidentifyDraftsForOutbound`에 `keepVisitDates` 선택 인자가 생겼다(일반 Write 타임라인의 방문 날짜). 넘기지 않으면 지금까지와 같이 날짜를 모두 가린다. Scaffold·실험용 Write 경로에서는 넘기지 않는다.
+- 일반 Write 에서 바뀐 내용: `docs/write_dev_2026-11_v1.md`.

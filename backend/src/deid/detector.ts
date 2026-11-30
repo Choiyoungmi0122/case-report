@@ -6,8 +6,10 @@ import {
   EMAIL_REGEX,
   HIGH_RISK_RESIDUAL_REGEXES,
   HOSPITAL_REGEXES,
+  PATIENT_ID_BEFORE_NAME_REGEX,
   PATIENT_ID_REGEXES,
   PATIENT_NAME_REGEXES,
+  PATIENT_NAME_SEX_AGE_REGEXES,
   PATIENT_NAME_REGEXES_ANONYMIZED_RECORD,
   GENERIC_FACILITY_WORDS,
   PHONE_REGEX,
@@ -385,6 +387,19 @@ export async function detectPHI(text: string, options: DeidOptions = {}): Promis
             .filter((span): span is PHISpan => span !== null)
         : candidates;
     spans.push(...refined.filter((span) => !isLikelyPatientNameFalsePositive(span.originalText)));
+  }
+
+  // 일반 프로필: 이름 뒤에 성별/나이를 줄여 적은 형식("홍길동 M/92", "박민수(M/45)")과 그 앞의 차트 번호.
+  // 실험용 Write(anonymized_record)와 연구 내보내기 프로필은 건드리지 않는다.
+  if (!options.detectionProfile || options.detectionProfile === 'full') {
+    for (const regex of PATIENT_NAME_SEX_AGE_REGEXES) {
+      spans.push(
+        ...detectByRegex(text, regex, 'PATIENT_NAME', 0.9, protectedRanges, 1).filter(
+          (span) => !isLikelyPatientNameFalsePositive(span.originalText)
+        )
+      );
+    }
+    spans.push(...detectByRegex(text, PATIENT_ID_BEFORE_NAME_REGEX, 'PATIENT_ID', 0.9, protectedRanges, 1));
   }
 
   for (const regex of DOCTOR_NAME_REGEXES) {
