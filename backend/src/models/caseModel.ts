@@ -3,6 +3,7 @@ import { Case, SectionInteraction, CareSection, ChainCacheEntry, ChainPerformanc
 import {
   CaseModel as CaseMongoModel,
   StudyWriteCaseModel,
+  StudyWriteAttachmentModel,
   SectionInteractionModel,
   advanceExperimentCounterForCode,
   reserveExperimentCode
@@ -129,7 +130,8 @@ export class CaseModel {
       researchState: (doc as any).researchState || null,
       studyConfig: (doc as any).studyConfig || null,
       finalDraft: (doc as any).finalDraft || null,
-      studyWrite: (doc as any).studyWrite || null
+      studyWrite: (doc as any).studyWrite || null,
+      writeFlow: (doc as any).writeFlow || null
     }));
   }
 
@@ -300,7 +302,8 @@ export class CaseModel {
       researchState: (doc as any).researchState || null,
       studyConfig: (doc as any).studyConfig || null,
       finalDraft: (doc as any).finalDraft || null,
-      studyWrite: (doc as any).studyWrite || null
+      studyWrite: (doc as any).studyWrite || null,
+      writeFlow: (doc as any).writeFlow || null
     } as Case & { sectionStates?: any[]; sectionDrafts?: any[]; finalDraft?: any };
   }
 
@@ -355,6 +358,10 @@ export class CaseModel {
     if ((updates as any).studyConfig !== undefined) updateData.studyConfig = (updates as any).studyConfig;
     if ((updates as any).finalDraft !== undefined) updateData.finalDraft = (updates as any).finalDraft;
     if ((updates as any).studyWrite !== undefined) updateData.studyWrite = (updates as any).studyWrite;
+    // 일반 Write 흐름 상태는 cases 컬렉션에만 있다(실험용 Write 컬렉션에는 그 칸이 없다).
+    if ((updates as any).writeFlow !== undefined && Model !== StudyWriteCaseModel) {
+      updateData.writeFlow = (updates as any).writeFlow;
+    }
 
     await Model.updateOne({ id }, { $set: updateData }).exec();
   }
@@ -436,6 +443,9 @@ export class CaseModel {
 
   async deleteCase(id: string): Promise<void> {
     await SectionInteractionModel.deleteMany({ caseId: id }).exec();
+    // 회원 사례를 지우면 올린 표·그림도 지운다(환자 사진일 수 있다). 주인 없는 사례(실험 기록)의 첨부는 건드리지 않는다.
+    const owned = await CaseMongoModel.exists({ id, ownerId: { $type: 'string', $ne: '' } });
+    if (owned) await StudyWriteAttachmentModel.deleteMany({ caseId: id }).exec();
     await CaseMongoModel.deleteOne({ id }).exec();
     await StudyWriteCaseModel.deleteOne({ id }).exec();
   }

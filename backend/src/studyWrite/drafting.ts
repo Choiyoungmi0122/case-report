@@ -1,3 +1,4 @@
+import { isGeneralWriteFlow } from './flowVariant';
 import { callLLMWithSchema } from '../llm/client';
 import { z } from 'zod';
 import { getModelForChain } from '../llm/chains';
@@ -50,8 +51,14 @@ const DRAFT_CONCURRENCY = 3;
 type OutboundContext = ReturnType<typeof createOutboundDeidContext>;
 async function deidentifyText(text: string, context: OutboundContext): Promise<string> {
   if (!text.trim()) return '';
+  // 일반 Write 흐름은 기본 이름 규칙 전체로 가린다 (interview.ts 의 deidentifyAnswer 와 같은 이유).
   return (
-    await deidentifyOutboundText(text, { sharedContext: context, dateMode: 'KEEP', detectionProfile: 'anonymized_record' })
+    await deidentifyOutboundText(
+      text,
+      isGeneralWriteFlow()
+        ? { sharedContext: context, dateMode: 'KEEP' }
+        : { sharedContext: context, dateMode: 'KEEP', detectionProfile: 'anonymized_record' }
+    )
   ).text;
 }
 

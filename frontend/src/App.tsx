@@ -47,6 +47,10 @@ function App() {
         <Route path="/admin" element={<RequireAuth adminOnly><AdminPage /></RequireAuth>} />
         <Route path="/cases" element={<RequireAuth><CaseListPage /></RequireAuth>} />
         <Route path="/write" element={<RequireAuth><CaseInputPage mode="write" /></RequireAuth>} />
+        {/* 일반 Write 의 질의응답 흐름. 화면은 실험용 Write 와 같은 파일이고, 주소로 어느 쪽인지 정한다(utils/writeFlow.ts) */}
+        <Route path="/write/cases/:caseId/interview" element={<RequireAuth><StudyWriteInterviewPage /></RequireAuth>} />
+        <Route path="/write/cases/:caseId/draft" element={<RequireAuth><StudyWriteDraftPage /></RequireAuth>} />
+        <Route path="/write/cases/:caseId/final" element={<RequireAuth><StudyWriteFinalPage /></RequireAuth>} />
         <Route path="/scaffold" element={<RequireAuth><ScaffoldEntryPage /></RequireAuth>} />
         <Route path="/study/write" element={study(<StudyEntryPage mode="write" />)} />
         <Route path="/study/scaffold" element={study(<StudyEntryPage mode="scaffold" />)} />

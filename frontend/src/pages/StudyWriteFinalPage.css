@@ -221,3 +221,33 @@
 .sw-final__timeline-preview { margin: 0 0 10px; }
 .sw-final__source-label { margin: 0 0 6px; font-size: 12px; font-weight: 600; color: #5b6b82; }
 .sw-final__timeline-preview p { margin: 0 0 6px; font-size: 12px; color: #5b6b82; }
+
+/* 일반 Write: AI 사용 안내와 책임 고지 */
+.sw-final__ai-notice {
+  margin: 0 0 16px;
+  padding: 12px 14px;
+  border: 1px solid #e8d2a8;
+  border-radius: 8px;
+  background: #fdf6ea;
+  color: #6b4a12;
+  font-size: 13px;
+  line-height: 1.7;
+}
+
+.sw-final__ai-notice strong {
+  display: block;
+  margin-bottom: 4px;
+  font-size: 14px;
+}
+
+.sw-final__ai-notice p {
+  margin: 0 0 2px;
+}
+
+.sw-final__ai-notice details {
+  margin-top: 6px;
+}
+
+.sw-final__ai-notice summary {
+  cursor: pointer;
+}

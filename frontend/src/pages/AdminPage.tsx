@@ -267,12 +267,17 @@ export default function AdminPage() {
                 <div className="admin-case-detail-header">
                   <h3>{caseDetail.case.title || '제목 없음'}</h3>
                   <div className="admin-actions">
-                    {caseDetail.case.hasFinalDraft ? (
+                    {caseDetail.case.flowStage && caseDetail.case.flowHasDrafts ? (
+                      <button type="button" className="admin-btn admin-btn-approve" disabled={downloading} onClick={() => downloadDocx(caseDetail.case.id)}>
+                        원고 Word (표·그림 포함)
+                      </button>
+                    ) : null}
+                    {!caseDetail.case.flowStage && caseDetail.case.hasFinalDraft ? (
                       <button type="button" className="admin-btn admin-btn-approve" disabled={downloading} onClick={() => downloadDocx(caseDetail.case.id)}>
                         최종 원고 Word
                       </button>
                     ) : null}
-                    {caseDetail.case.processed ? (
+                    {!caseDetail.case.flowStage && caseDetail.case.processed ? (
                       <button
                         type="button"
                         className="admin-btn"
@@ -286,7 +291,11 @@ export default function AdminPage() {
                     ) : null}
                     <a
                       className="admin-btn"
-                      href={`${caseDetail.case.mode === 'scaffold' ? '/scaffold' : ''}/cases/${caseDetail.case.id}?readonly=1&from=admin`}
+                      href={
+                        caseDetail.case.flowStage
+                          ? `/write/cases/${caseDetail.case.id}/${caseDetail.case.flowHasDrafts ? 'draft' : 'interview'}?readonly=1&from=admin`
+                          : `${caseDetail.case.mode === 'scaffold' ? '/scaffold' : ''}/cases/${caseDetail.case.id}?readonly=1&from=admin`
+                      }
                       target="_blank"
                       rel="noreferrer"
                     >
@@ -294,7 +303,11 @@ export default function AdminPage() {
                     </a>
                   </div>
                 </div>
-                {!caseDetail.case.processed ? (
+                {caseDetail.case.flowStage ? (
+                  !caseDetail.case.flowHasDrafts ? (
+                    <p className="admin-sub">질의응답 중인 사례라 아직 받을 Word 가 없습니다.</p>
+                  ) : null
+                ) : !caseDetail.case.processed ? (
                   <p className="admin-sub">아직 분석을 시작하지 않은 사례라 받을 Word 가 없습니다.</p>
                 ) : null}
 
@@ -309,8 +322,54 @@ export default function AdminPage() {
                   </div>
                 ))}
 
-                <h4>질의응답</h4>
-                {caseDetail.interactions.length === 0 ? (
+                {caseDetail.flow ? (
+                  <>
+                    <h4>질의응답 (채팅)</h4>
+                    {caseDetail.flow.interview.length === 0 ? (
+                      <p className="admin-empty">아직 주고받은 질의응답이 없습니다.</p>
+                    ) : (
+                      <div className="admin-qna-group">
+                        {caseDetail.flow.interview.map((item, index) => (
+                          <div key={index} className="admin-qna">
+                            <div className="admin-qna-q">
+                              <span>질문</span>
+                              {item.question}
+                            </div>
+                            <div className="admin-qna-a">
+                              <span>답변</span>
+                              {item.answer || '(답변 없음)'}
+                            </div>
+                            <div className="admin-sub">
+                              {item.roundNo}회차{item.answeredAt ? ` · ${formatDate(item.answeredAt)}` : ''}
+                            </div>
+                          </div>
+                        ))}
+                      </div>
+                    )}
+                    <h4>섹션별 채팅 수정</h4>
+                    {caseDetail.flow.sectionChats.length === 0 ? (
+                      <p className="admin-empty">아직 섹션 채팅이 없습니다.</p>
+                    ) : (
+                      caseDetail.flow.sectionChats.map((chat) => (
+                        <div key={chat.sectionId} className="admin-qna-group">
+                          <div className="admin-visit-title">{sectionLabel(chat.sectionId)}</div>
+                          {chat.entries.map((entry, index) => (
+                            <div key={index} className="admin-qna">
+                              <div className={entry.role === 'user' ? 'admin-qna-q' : 'admin-qna-a'}>
+                                <span>{entry.role === 'user' ? '회원' : 'AI'}</span>
+                                {entry.text}
+                              </div>
+                              {entry.at ? <div className="admin-sub">{formatDate(entry.at)}</div> : null}
+                            </div>
+                          ))}
+                        </div>
+                      ))
+                    )}
+                  </>
+                ) : null}
+
+                {caseDetail.flow && caseDetail.interactions.length === 0 ? null : <h4>질의응답</h4>}
+                {caseDetail.flow && caseDetail.interactions.length === 0 ? null : caseDetail.interactions.length === 0 ? (
                   <p className="admin-empty">아직 주고받은 질의응답이 없습니다.</p>
                 ) : (
                   caseDetail.interactions.map((interaction) => (

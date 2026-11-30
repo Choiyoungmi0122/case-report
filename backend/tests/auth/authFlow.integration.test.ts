@@ -29,6 +29,8 @@ async function run() {
     { default: casesRouter },
     { default: researchRouter },
     { default: studyWriteRouter },
+    { default: writeFlowRouter },
+    { promptSetForCase },
     { default: authRouter },
     { default: adminRouter },
     { attachAuth },
@@ -43,6 +45,8 @@ async function run() {
     import('../../src/routes/cases'),
     import('../../src/routes/research'),
     import('../../src/routes/studyWrite'),
+    import('../../src/routes/writeFlow'),
+    import('../../src/llm/promptSets'),
     import('../../src/routes/auth'),
     import('../../src/routes/admin'),
     import('../../src/auth/session'),
@@ -93,6 +97,7 @@ async function run() {
   app.use('/api/cases', casesRouter);
   app.use('/api/research', researchRouter);
   app.use('/api/study-write', studyWriteRouter);
+  app.use('/api/write-flow', writeFlowRouter);
   const server = app.listen(0, '127.0.0.1');
   await new Promise<void>((resolve) => server.once('listening', () => resolve()));
   const baseUrl = `http://127.0.0.1:${(server.address() as AddressInfo).port}/api`;
@@ -330,6 +335,80 @@ async function run() {
     assert.equal((await anonymous('GET', '/cases/case_legacy_authtest')).status, 401);
     assert.equal((await alice('GET', '/cases/case_legacy_authtest')).status, 403);
     assert.equal((await admin('GET', '/cases/case_legacy_authtest')).status, 200);
+
+    // ---------------------------------------------------------------- 일반 Write 의 질의응답 흐름 (/api/write-flow)
+    // 예시 사례는 가상환자 한 건만 (전문가가 준 실제 환자 기록은 회원에게 나가지 않는다)
+    assert.equal((await anonymous('GET', '/write-flow/presets')).status, 401);
+    const samplePresets = await alice('GET', '/write-flow/presets');
+    assert.equal(samplePresets.status, 200);
+    assert.deepEqual(samplePresets.data.presets.map((item: any) => item.id), ['virtual-68f-neuropsychiatry']);
+    assert.equal((await alice('GET', '/write-flow/presets/virtual-68f-neuropsychiatry')).status, 200);
+    assert.equal((await alice('GET', '/write-flow/presets/some-expert-record')).status, 404);
+
+    // 주인이 질의응답을 시작하면 상태가 writeFlow 칸에 저장된다. studyWrite 칸은 만들지 않는다
+    // (만들면 그 사례가 실험용 Write 로 취급되어 고정 프롬프트·가벼운 이름 규칙이 쓰인다).
+    assert.equal((await anonymous('POST', `/write-flow/cases/${caseId}/interview/start`, {})).status, 401);
+    assert.equal((await bob('POST', `/write-flow/cases/${caseId}/interview/start`, {})).status, 403);
+    assert.equal((await bob('GET', `/write-flow/cases/${caseId}/interview`)).status, 403);
+    const flowStart = await alice('POST', `/write-flow/cases/${caseId}/interview/start`, {
+      inputSource: { source: 'preset', visitCount: 1, presetId: 'virtual-68f-neuropsychiatry' }
+    });
+    assert.equal(flowStart.status, 200);
+    assert.equal(flowStart.data.interview.rounds.length, 1);
+    assert.equal(flowStart.data.interview.rounds[0].questions.length, 3);
+    const flowDoc: any = await CaseModel.findOne({ id: caseId }).lean().exec();
+    assert.equal(flowDoc.writeFlow.rounds.length, 1);
+    assert.equal(flowDoc.studyWrite ?? null, null);
+    assert.equal(flowDoc.writeFlow.analysisSource ?? null, null, '미리 돌린 실험용 분석을 복사하지 않는다');
+    assert.equal(promptSetForCase(flowDoc), 'write');
+
+    const firstQuestionId = flowStart.data.interview.rounds[0].questions[0].id;
+    const flowAnswer = await alice('POST', `/write-flow/cases/${caseId}/interview/answer`, {
+      questionId: firstQuestionId,
+      answer: '경과를 보여 주려고 합니다.'
+    });
+    assert.equal(flowAnswer.status, 200);
+    const answeredDoc: any = await CaseModel.findOne({ id: caseId }).lean().exec();
+    assert.equal(answeredDoc.writeFlow.rounds[0].questions[0].status, 'answered');
+    assert.equal(answeredDoc.studyWrite ?? null, null);
+
+    // 관리자는 회원의 흐름을 볼 수만 있다
+    assert.equal((await admin('GET', `/write-flow/cases/${caseId}/interview`)).status, 200);
+    assert.equal((await admin('GET', `/write-flow/cases/${caseId}/interview`)).data.interview.rounds.length, 1);
+    assert.equal(
+      (await admin('POST', `/write-flow/cases/${caseId}/interview/answer`, { questionId: firstQuestionId, answer: '관리자가 바꿈' })).status,
+      403
+    );
+    assert.equal(((await CaseModel.findOne({ id: caseId }).lean().exec()) as any).writeFlow.rounds[0].questions[0].answer, '경과를 보여 주려고 합니다.');
+    // 실험용 경로로 회원 사례를 열면 실험용 상태가 없는 것으로 보인다(일반 흐름의 상태가 섞이지 않는다)
+    assert.equal((await admin('GET', `/study-write/cases/${caseId}/interview`)).data.interview.rounds.length, 0);
+    assert.equal((await alice('GET', `/study-write/cases/${caseId}/interview`)).status, 403);
+
+    // 주인 없는 사례(실험 사례)는 일반 흐름 경로로 받지 않는다. 실험용 경로에서는 전과 같이 studyWrite 칸에 저장된다.
+    assert.equal((await admin('POST', `/write-flow/cases/${studyCaseId}/interview/start`, {})).status, 404);
+    await CaseModel.collection.insertOne({
+      id: 'case_studywrite_authtest',
+      experiment_code: 'AUTHTEST-SW',
+      mode: 'write',
+      title: '실험용 Write 사례',
+      visits,
+      researchState: { studyMode: false, sessionId: 'session_authtest_sw', interactionEvents: [] },
+      createdAt: new Date()
+    });
+    assert.equal((await admin('POST', '/study-write/cases/case_studywrite_authtest/interview/start', {})).status, 200);
+    const studyWriteDoc: any = await CaseModel.findOne({ id: 'case_studywrite_authtest' }).lean().exec();
+    assert.equal(studyWriteDoc.studyWrite.rounds.length, 1);
+    assert.equal(studyWriteDoc.writeFlow ?? null, null);
+    assert.equal(promptSetForCase(studyWriteDoc), 'studyWrite');
+
+    // 관리자 열람: 질의응답 흐름의 질문·답이 보인다
+    const flowDetail = await admin('GET', `/admin/cases/${caseId}`);
+    assert.equal(flowDetail.data.case.flowStage, 'interview');
+    assert.equal(flowDetail.data.flow.interview[0].answer, '경과를 보여 주려고 합니다.');
+    assert.equal((await admin('GET', `/admin/cases/${caseId}/docx`)).status, 409, '초안을 만들기 전에는 받을 Word 가 없다');
+    // 아래의 관리자 열람 확인은 질의응답 흐름을 쓰지 않은 사례(그 전의 일반 Write)를 기준으로 한다.
+    await CaseModel.updateOne({ id: caseId }, { $set: { writeFlow: null } }).exec();
+    assert.equal((await admin('GET', `/admin/cases/${caseId}`)).data.flow, null);
 
     // ---------------------------------------------------------------- 관리자 열람
     const refreshedMembers = await admin('GET', '/admin/users');

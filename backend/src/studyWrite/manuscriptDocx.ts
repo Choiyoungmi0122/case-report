@@ -1,5 +1,6 @@
 import {
   AlignmentType,
+  BorderStyle,
   Document,
   HeadingLevel,
   ImageRun,
@@ -16,6 +17,14 @@ import { StudyWriteState } from '../types/studyWrite';
 import { AttachmentSummary, getAttachmentFile } from './attachments';
 import { CARE_SECTION_NAMES, CARE_SECTION_ORDER } from './careItems';
 import { convertRelativeDates } from './relativeDates';
+import { effectiveCareStatus } from './careStatus';
+import {
+  AI_CHECKLIST_NOTICE_LINE,
+  AI_DISCLOSURE_GUIDE_LINE,
+  AI_DRAFT_NOTICE_LINES,
+  AI_DRAFT_NOTICE_TITLE,
+  buildAiUseDisclosure
+} from '../config/aiUseNotice';
 
 /**
  * 실험용 Write ⑧ Word 내보내기. 섹션 순서대로 본문을 쓰고, 섹션 본문 아래에 그 섹션의
@@ -110,13 +119,76 @@ function imageDimensions(buffer: Buffer, mimeType: string): { width: number; hei
   return { width: 4, height: 3 };
 }
 
+/** 일반 Write: 문서 첫머리의 AI 초안 안내 상자. 저자가 투고 전에 지운다 (export/docxExporter.ts 의 상자와 같은 문구). */
+function aiDraftNoticeBox(state: StudyWriteState, withChecklist: boolean): Table {
+  const model = Object.values(state.sections || {})
+    .flatMap((section) => section?.history || [])
+    .map((entry) => entry?.model)
+    .find(Boolean);
+  const disclosure = buildAiUseDisclosure(model);
+  const line = (text: string, options: { bold?: boolean; size?: number; italics?: boolean } = {}) =>
+    new Paragraph({ spacing: { after: 80, line: 280 }, children: [run(text, { size: 18, ...options })] });
+  const edge = { style: BorderStyle.SINGLE, size: 6, color: 'B45309' };
+  const none = { style: BorderStyle.NONE, size: 0, color: 'FFFFFF' };
+  return new Table({
+    width: { size: 100, type: WidthType.PERCENTAGE },
+    borders: { top: edge, bottom: edge, left: edge, right: edge, insideHorizontal: none, insideVertical: none },
+    rows: [
+      new TableRow({
+        children: [
+          new TableCell({
+            shading: { fill: 'FEF3C7' },
+            margins: { top: 100, bottom: 100, left: 140, right: 140 },
+            children: [
+              line(AI_DRAFT_NOTICE_TITLE, { bold: true, size: 20 }),
+              ...AI_DRAFT_NOTICE_LINES.map((text) => line(text)),
+              ...(withChecklist ? [line(AI_CHECKLIST_NOTICE_LINE)] : []),
+              line(AI_DISCLOSURE_GUIDE_LINE),
+              line(`(국문) ${disclosure.ko}`, { italics: true }),
+              line(`(영문) ${disclosure.en}`, { italics: true })
+            ]
+          })
+        ]
+      })
+    ]
+  });
+}
+
+const CARE_STATUS_LABELS: Record<string, string> = {
+  present: '있음',
+  in_record_not_in_draft: '기록에는 있으나 원고에 없음',
+  not_in_record: '기록에 없음',
+  not_applicable: '해당 없음',
+  unchecked: '판정 없음'
+};
+
+/** 일반 Write: 투고용 CARE 체크리스트. 섹션별 점검(SW-C) 결과를 항목 표로 싣는다. 점검한 섹션이 없으면 null. */
+function careChecklistRows(state: StudyWriteState): string[][] | null {
+  const rows: string[][] = [['CARE 항목', '내용', '원고 위치', 'AI 판정']];
+  for (const sectionId of CARE_SECTION_ORDER) {
+    const items = state.sections?.[sectionId]?.careCheck?.items || [];
+    for (const item of items) {
+      rows.push([
+        item.code,
+        item.label,
+        CARE_SECTION_NAMES[sectionId] || sectionId,
+        CARE_STATUS_LABELS[effectiveCareStatus(item)] || String(item.status)
+      ]);
+    }
+  }
+  return rows.length > 1 ? rows : null;
+}
+
 export async function buildStudyWriteManuscriptDocx(params: {
   caseId: string;
   experimentCode?: string | null;
   state: StudyWriteState;
   attachments: AttachmentSummary[];
+  /** 일반 Write 흐름: 실험용 안내 줄 대신 AI 초안 안내 상자를 싣고, 끝에 CARE 체크리스트를 붙인다 */
+  generalWrite?: boolean;
 }): Promise<Buffer> {
   const { caseId, state, attachments } = params;
+  const checklistRows = params.generalWrite ? careChecklistRows(state) : null;
   // 첫 기록일을 넣었으면 "첫 기록일 +N일"을 실제 날짜로 내보낸다
   const dated = (text: string) => convertRelativeDates(text, state.dateAnchor).text;
   const children: Array<Paragraph | Table> = [];
@@ -132,13 +204,17 @@ export async function buildStudyWriteManuscriptDocx(params: {
       children: [run(titleLine, { bold: true, size: 32 })]
     })
   );
-  children.push(
-    new Paragraph({
-      alignment: AlignmentType.CENTER,
-      spacing: { after: 360 },
-      children: [run('실험용 Write 로 작성한 초안 — 제출 전 저자 검토가 필요합니다', { size: 18, color: '777777' })]
-    })
-  );
+  if (params.generalWrite) {
+    children.unshift(aiDraftNoticeBox(state, Boolean(checklistRows)), new Paragraph({ spacing: { after: 240 }, children: [] }));
+  } else {
+    children.push(
+      new Paragraph({
+        alignment: AlignmentType.CENTER,
+        spacing: { after: 360 },
+        children: [run('실험용 Write 로 작성한 초안 — 제출 전 저자 검토가 필요합니다', { size: 18, color: '777777' })]
+      })
+    );
+  }
 
   for (const sectionId of CARE_SECTION_ORDER) {
     const section = state.sections?.[sectionId];
@@ -201,6 +277,19 @@ export async function buildStudyWriteManuscriptDocx(params: {
         );
       }
     }
+  }
+
+  if (checklistRows) {
+    children.push(
+      new Paragraph({
+        heading: HeadingLevel.HEADING_2,
+        pageBreakBefore: true,
+        spacing: { before: 320, after: 120 },
+        children: [run('CARE 체크리스트 (투고 전 저자 확인용)', { bold: true, size: 26 })]
+      }),
+      new Paragraph({ spacing: { after: 120 }, children: [run(AI_CHECKLIST_NOTICE_LINE, { size: 18, color: '777777' })] }),
+      tableBlock(checklistRows)
+    );
   }
 
   const doc = new Document({

@@ -1,0 +1,45 @@
+/* 질의응답 흐름 화면에서 비식별 결과를 띄우는 창 */
+.deid-result-modal {
+  position: fixed;
+  inset: 0;
+  z-index: 60;
+  display: flex;
+  align-items: flex-start;
+  justify-content: center;
+  padding: 48px 16px;
+  background: rgba(15, 23, 42, 0.45);
+  overflow-y: auto;
+}
+
+.deid-result-modal__body {
+  width: 100%;
+  max-width: 860px;
+  padding: 16px;
+  border-radius: 10px;
+  background: #fff;
+  box-shadow: 0 16px 40px rgba(15, 23, 42, 0.25);
+  text-align: left;
+}
+
+.deid-result-modal__body .status-panel {
+  margin-bottom: 0;
+}
+
+.deid-result-modal__close {
+  display: block;
+  margin: 0 0 10px auto;
+  border: 1px solid #d3d8df;
+  border-radius: 6px;
+  padding: 6px 10px;
+  background: #fff;
+  color: #4b5563;
+  font-size: 13px;
+  cursor: pointer;
+}
+
+.deid-result-modal__message {
+  margin: 8px 4px 12px;
+  color: #4b5563;
+  font-size: 14px;
+  line-height: 1.6;
+}

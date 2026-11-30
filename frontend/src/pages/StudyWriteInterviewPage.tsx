@@ -1,3 +1,6 @@
+import { isGeneralWriteFlowPath, writeFlowLabel, writeFlowPagePath } from '../utils/writeFlow';
+import { getReadOnlyViewCaseId } from '../utils/readOnlyView';
+import { DeidResultButton } from '../components/DeidResultPanel';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useNavigate, useParams } from 'react-router-dom';
 import { caseApi, PendingTermConfirmation, StudyWriteInterviewResponse, StudyWriteQuestion } from '../services/api';
@@ -102,6 +105,11 @@ export default function StudyWriteInterviewPage() {
     (async () => {
       try {
         let next = await caseApi.getStudyWriteInterview(caseId);
+        // 읽기 전용(관리자가 회원 사례를 여는 경우)에서는 질의응답도 분석도 시작하지 않는다.
+        if (getReadOnlyViewCaseId() === caseId) {
+          if (!cancelled) setData(next);
+          return;
+        }
         if (next.interview.rounds.length === 0) {
           next = await caseApi.startStudyWriteInterview(caseId, {});
         }
@@ -137,6 +145,7 @@ export default function StudyWriteInterviewPage() {
   // 회차가 끝났고 분석이 준비되면 다음 회차를 만든다.
   useEffect(() => {
     if (!caseId || !data || generating || generationFailed || finished || !roundComplete) return;
+    if (getReadOnlyViewCaseId() === caseId) return;
     if (!data.nextRound.ok) {
       // 상한에 닿았으면 끝낸다.
       if (!finished) {
@@ -264,6 +273,10 @@ export default function StudyWriteInterviewPage() {
             원문 EMR 보기
           </button>
         )}
+        {/* 일반 Write: 외부 AI 로 보내기 전에 무엇을 가렸는지 확인한다 */}
+        {caseId && isGeneralWriteFlowPath() && !(recordPinned && recordOpen) ? (
+          <DeidResultButton caseId={caseId} className="sw-interview-shell__record" />
+        ) : null}
         {caseId ? (
           <RecordViewer
             caseId={caseId}
@@ -281,11 +294,11 @@ export default function StudyWriteInterviewPage() {
       <div className="sw-interview">
         <header className="sw-interview__header">
           <div>
-            <p className="sw-interview__eyebrow">실험용 Write · 질의응답</p>
+            <p className="sw-interview__eyebrow">{writeFlowLabel()} · 질의응답</p>
             <h1>증례보고를 쓰기 전에 몇 가지 여쭙겠습니다</h1>
           </div>
           <div className="sw-interview__meta">
-            {data?.experimentCode ? <span>실험번호 {data.experimentCode}</span> : null}
+            {data?.experimentCode && !isGeneralWriteFlowPath() ? <span>실험번호 {data.experimentCode}</span> : null}
             <span>
               질문 {Math.min(answeredCount + (pendingQuestion ? 1 : 0), totalPlanned)} / {totalPlanned}
               {interview && interview.rounds.length < interview.questionBudget.maxRounds && !finished ? ' (더 생길 수 있음)' : ''}
@@ -466,7 +479,7 @@ export default function StudyWriteInterviewPage() {
                   전문용어 확인 ({pendingTermCount}건)
                 </button>
               ) : null}
-              <button type="button" onClick={() => navigate(`/study/write/cases/${caseId}/draft`)}>
+              <button type="button" onClick={() => navigate(writeFlowPagePath(caseId, 'draft'))}>
                 {pendingTermCount > 0 ? '확인 없이 초안 만들기' : '초안 만들기'}
               </button>
             </div>

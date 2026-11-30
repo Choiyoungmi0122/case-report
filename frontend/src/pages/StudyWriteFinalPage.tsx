@@ -1,4 +1,13 @@
-import { useEffect, useRef, useState } from 'react';
+import { isGeneralWriteFlowPath, writeFlowLabel, writeFlowPagePath } from '../utils/writeFlow';
+import { getReadOnlyViewCaseId } from '../utils/readOnlyView';
+import {
+  AI_CHECKLIST_NOTICE_LINE,
+  AI_DISCLOSURE_GUIDE_LINE,
+  AI_DRAFT_NOTICE_LINES,
+  AI_DRAFT_NOTICE_TITLE,
+  buildAiUseDisclosure
+} from '../utils/aiUseNotice';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { useNavigate, useParams } from 'react-router-dom';
 import { caseApi, StudyWriteDraftsResponse, StudyWriteSection } from '../services/api';
 import { renderClinicalAnonymizedText } from '../utils/publicationRenderer';
@@ -55,8 +64,11 @@ export default function StudyWriteFinalPage() {
     if (!caseId) return;
     (async () => {
       try {
-        // 들어오면 답 수정을 잠근다 (이미 잠겼으면 그대로).
-        const next = locked.current ? await caseApi.getStudyWriteDrafts(caseId) : await caseApi.lockStudyWriteAnswers(caseId);
+        // 들어오면 답 수정을 잠근다 (이미 잠겼으면 그대로). 읽기 전용(관리자 열람)에서는 읽기만 한다.
+        const next =
+          locked.current || getReadOnlyViewCaseId() === caseId
+            ? await caseApi.getStudyWriteDrafts(caseId)
+            : await caseApi.lockStudyWriteAnswers(caseId);
         locked.current = true;
         setData(next);
         setTexts(Object.fromEntries(next.sections.map((section) => [section.sectionId, section.draftText])));
@@ -67,6 +79,15 @@ export default function StudyWriteFinalPage() {
   }, [caseId]);
 
   const submitted = Boolean(data?.submittedAt);
+  // 일반 Write: 실험의 "제출" 대신 "작성 마침"이고, AI 사용 안내를 함께 보여 준다.
+  const generalWrite = isGeneralWriteFlowPath();
+  const aiDisclosure = useMemo(() => {
+    const model = (data?.sections || [])
+      .flatMap((section) => section.history || [])
+      .map((entry: any) => entry?.model)
+      .find(Boolean);
+    return buildAiUseDisclosure(model);
+  }, [data]);
 
   const save = async (section: StudyWriteSection) => {
     if (!caseId || submitted) return;
@@ -87,7 +108,15 @@ export default function StudyWriteFinalPage() {
   const submit = async () => {
     if (!caseId || !data) return;
     const changed = data.sections.filter((section) => (texts[section.sectionId] ?? '') !== section.draftText);
-    if (!window.confirm('최종 제출하면 더 고칠 수 없습니다. 제출할까요?')) return;
+    if (
+      !window.confirm(
+        generalWrite
+          ? '작성을 마치면 이 원고는 더 고칠 수 없습니다. Word 파일은 계속 내려받을 수 있습니다. 마칠까요?'
+          : '최종 제출하면 더 고칠 수 없습니다. 제출할까요?'
+      )
+    ) {
+      return;
+    }
     setSubmitting(true);
     setError(null);
     try {
@@ -155,19 +184,21 @@ export default function StudyWriteFinalPage() {
       <div className="sw-final">
         <header className="sw-final__header">
           <div>
-            <p className="sw-final__eyebrow">실험용 Write · 최종 수정</p>
-            <h1>{submitted ? '제출된 원고' : '전체 글을 직접 고칩니다'}</h1>
+            <p className="sw-final__eyebrow">{writeFlowLabel()} · 최종 수정</p>
+            <h1>{submitted ? (generalWrite ? '작성을 마친 원고' : '제출된 원고') : '전체 글을 직접 고칩니다'}</h1>
             <p className="sw-final__lead">
               {submitted
-                ? '제출이 끝났습니다. 아래에서 Word 파일을 내려받을 수 있습니다.'
+                ? generalWrite
+                  ? '작성을 마쳤습니다. Word 파일을 내려받을 수 있습니다.'
+                  : '제출이 끝났습니다. 아래에서 Word 파일을 내려받을 수 있습니다.'
                 : '칸을 벗어나면 저장됩니다. 이 단계에서는 질의응답의 답을 더 고칠 수 없습니다. 섹션별 AI 수정이 더 필요하면 "초안 화면으로"로 돌아갈 수 있습니다.'}
             </p>
           </div>
           <div className="sw-final__actions">
-            {data?.experimentCode ? <span className="sw-final__badge">실험번호 {data.experimentCode}</span> : null}
+            {data?.experimentCode && !isGeneralWriteFlowPath() ? <span className="sw-final__badge">실험번호 {data.experimentCode}</span> : null}
             {savedAt && !submitted ? <span className="sw-final__badge">저장됨 {savedAt}</span> : null}
             {!submitted ? (
-              <button type="button" className="is-secondary" onClick={() => navigate(`/study/write/cases/${caseId}/draft`)}>
+              <button type="button" className="is-secondary" onClick={() => navigate(writeFlowPagePath(caseId, 'draft'))}>
                 초안 화면으로
               </button>
             ) : null}
@@ -184,13 +215,27 @@ export default function StudyWriteFinalPage() {
             ) : null}
             {!submitted ? (
               <button type="button" disabled={submitting || !data} onClick={() => void submit()}>
-                {submitting ? '제출 중…' : '최종 제출'}
+                {generalWrite ? (submitting ? '마치는 중…' : '작성 마침') : submitting ? '제출 중…' : '최종 제출'}
               </button>
             ) : null}
           </div>
         </header>
 
         {error ? <div className="sw-final__error">{error}</div> : null}
+        {generalWrite ? (
+          <div className="sw-final__ai-notice">
+            <strong>{AI_DRAFT_NOTICE_TITLE}</strong>
+            {AI_DRAFT_NOTICE_LINES.map((line) => (
+              <p key={line}>{line}</p>
+            ))}
+            <p>{AI_CHECKLIST_NOTICE_LINE}</p>
+            <details>
+              <summary>{AI_DISCLOSURE_GUIDE_LINE}</summary>
+              <p>(국문) {aiDisclosure.ko}</p>
+              <p>(영문) {aiDisclosure.en}</p>
+            </details>
+          </div>
+        ) : null}
         {caseId ? (
           <ManuscriptCheckPanel
             caseId={caseId}

@@ -82,6 +82,9 @@ cd backend
 npm run admin:create -- --email 관리자_이메일 --name 이름
 ```
 
+- 일반 Write 는 2026-11-30부터 질의응답 흐름으로 진행합니다: 기록 넣기(직접 입력, xlsx·docx 올리기, 예시 사례 불러오기) →
+  질의응답(채팅) → 전체 초안 → 섹션별 채팅 수정(표·그림 올리기) → 최종 원고·Word. 초안은 질의응답이 끝난 뒤에 보입니다.
+  실험용 Write 와 같은 화면을 쓰지만 상태는 따로 저장하고(`writeFlow`), 분석은 일반 Write 프롬프트로 돕니다.
 - 코드 위치: `backend/src/auth/`(회원·세션·메일·사례 접근 관문), `backend/src/routes/auth.ts`, `backend/src/routes/admin.ts`,
   `frontend/src/auth/AuthContext.tsx`, `frontend/src/pages/LoginPage.tsx`·`SignupPage.tsx`·`AdminPage.tsx`. 테스트: `npm run test:auth`.
 

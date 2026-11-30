@@ -20,6 +20,15 @@
 - 사례 id 를 받는 새 API 경로를 `/api/cases`·`/api/study-write/cases` 밖에 만들면 관문을 직접 걸어야 한다. 사례 목록을 돌려주는 경로는 `ownerId`로 걸러야 회원 사례가 남에게 나가지 않는다.
 - 테스트: `npm run test:auth`(실제 MongoDB 의 별도 DB 를 쓰고 끝나면 지운다).
 
+## 일반 Write 의 질의응답 흐름 (2026-11-30)
+- 일반 Write 는 실험용 Write 와 같은 흐름을 쓴다: 기록 넣기(직접 입력·xlsx·docx·예시 사례) → 질의응답(채팅) → 전체 초안 → 섹션별 채팅 수정(표·그림) → 최종 원고·Word. 라우터(`routes/studyWrite.ts`)와 화면(`StudyWrite*Page.tsx`)은 같은 파일이다.
+- 가르는 곳: 서버는 `/api/write-flow`(일반, `routes/writeFlow.ts`)와 `/api/study-write`(실험용), 화면은 `/write/cases/:id/...`와 `/study/write/cases/:id/...`. 일반 요청인지는 `isGeneralWriteFlow()`(`studyWrite/flowVariant.ts`), 화면에서는 `isGeneralWriteFlowPath()`(`frontend/src/utils/writeFlow.ts`)로 본다.
+- **일반 사례의 상태는 `writeFlow` 칸에 저장한다. 일반 사례에 `studyWrite` 칸을 만들지 않는다.** `studyWrite`가 있으면 그 사례가 실험용 Write 로 취급되어, 분석이 실험 때 고정한 프롬프트로 돌고 "이름을 지우고 올린 기록"용의 가벼운 이름 규칙이 쓰인다(회원은 원래 기록을 넣으므로 식별정보가 나갈 수 있다). 라우터가 쓰는 저장소 `flowCaseModel`이 일반 요청에서 두 칸을 바꿔 준다.
+- 이 흐름의 질문·초안·수정 프롬프트는 `prompts/studyWrite_*.ts`(SW-*)이고 실험용 Write 와 함께 쓰는 고정본이다. 고치지 않는다. 일반 Write 에만 다르게 할 동작은 코드에서 `isGeneralWriteFlow()`로 가른다(예: `interview.ts`의 재질문 거르기, 답·지시의 비식별 기준, Word 의 AI 안내 상자와 CARE 체크리스트). 분석 단계(CHAIN1~5, CHAIN3V)는 일반 Write 프롬프트다.
+- 예시 사례는 가상환자 한 건만 준다. 실험용 사례 목록의 전문가 기록은 실제 환자의 익명 기록이라 회원에게 내주지 않는다.
+- 2026-11-30 전에 만든 일반 Write 사례는 옛 화면(`/cases/:id`, 개요 → 섹션 질문 → 최종 원고)으로 열린다. 옛 화면과 그 API 는 그대로 있다.
+- 테스트: `npm run test:auth`가 두 칸이 섞이지 않는지와 접근 권한을 확인한다.
+
 ## 공유 작업 트리
 - 여러 세션이 같은 작업 트리를 쓴다. 자기 파일만 `git add -- <경로>`로 커밋하고, `git stash`·`git add -A`를 쓰지 않는다.
 - 다른 세션이 이미 스테이징해 둔 파일이 있을 수 있다. 커밋 전에 `git diff --cached --name-only`를 확인하고, 내 파일만 담으려면 `git commit -- <내 경로들>`(경로 지정 커밋)을 쓴다. 그냥 `git commit`은 남이 스테이징한 것까지 담는다.

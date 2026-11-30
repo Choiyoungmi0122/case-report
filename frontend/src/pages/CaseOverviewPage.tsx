@@ -1,4 +1,5 @@
-﻿import { useEffect, useMemo, useState } from 'react';
+﻿import DeidResultPanel, { summarizeDeidentification } from '../components/DeidResultPanel';
+import { useEffect, useMemo, useState } from 'react';
 import { useNavigate, useParams } from 'react-router-dom';
 import ChainProgressBanner from '../components/ChainProgressBanner';
 import ChainPerformancePanel from '../components/ChainPerformancePanel';
@@ -60,48 +61,6 @@ function getProblematicPhiEntries(caseData: Case | null) {
     )
     .filter((span) => (caseData?.reviewRequired?.riskLevel === 'HIGH' ? true : span.confidence < 0.95))
     .slice(0, 12);
-}
-
-/** 비식별 결과 패널(일반 Write)에 쓰는 유형 이름. */
-const PHI_TYPE_LABELS: Record<string, string> = {
-  // 규칙이 의료진 이름도 PATIENT_NAME 으로 잡는 일이 있어 '이름'으로만 적는다.
-  PATIENT_NAME: '이름',
-  DOCTOR_NAME: '의료진 이름',
-  HOSPITAL: '의료기관명',
-  PHONE: '연락처',
-  ADDRESS: '주소',
-  PATIENT_ID: '환자등록번호',
-  RESIDENT_ID: '주민등록번호',
-  DATE: '날짜',
-  EMAIL: '이메일',
-  OTHER: '기타'
-};
-
-/** 방문별 치환 목록을 유형별로 모은다: 서로 다른 값의 수와 가린 횟수. */
-function summarizeDeidentification(caseData: Case | null) {
-  const records = caseData?.deidentifiedEMRs || [];
-  const byType = new Map<string, { values: Set<string>; occurrences: number }>();
-  for (const record of records) {
-    for (const item of record.replacementMap || []) {
-      const entry = byType.get(item.type) || { values: new Set<string>(), occurrences: 0 };
-      entry.values.add(item.originalText);
-      entry.occurrences += item.occurrences || 1;
-      byType.set(item.type, entry);
-    }
-  }
-  const rows = Object.keys(PHI_TYPE_LABELS)
-    .filter((type) => byType.has(type))
-    .map((type) => ({
-      type,
-      label: PHI_TYPE_LABELS[type],
-      distinct: byType.get(type)!.values.size,
-      occurrences: byType.get(type)!.occurrences
-    }));
-  return {
-    records,
-    rows,
-    total: rows.reduce((sum, row) => sum + row.occurrences, 0)
-  };
 }
 
 function renderTimelineCell(value?: string | number | null) {
@@ -274,7 +233,7 @@ export default function CaseOverviewPage({ studyMode = false }: { studyMode?: bo
   );
 
   // 일반 Write 에만 보인다. 실험용 Write(연구 세션이 달린 사례)의 화면은 바꾸지 않는다.
-  const deidSummary = useMemo(() => summarizeDeidentification(caseData), [caseData?.deidentifiedEMRs]);
+  const deidSummary = useMemo(() => summarizeDeidentification(caseData?.deidentifiedEMRs), [caseData?.deidentifiedEMRs]);
   const showDeidPanel = !studyMode && !caseData?.researchState?.sessionId && deidSummary.records.length > 0;
   const problematicPhiEntries = useMemo(() => getProblematicPhiEntries(caseData), [caseData]);
   const pendingCount = pendingTerms.filter((item) => item.status === 'PENDING').length;
@@ -492,74 +451,7 @@ export default function CaseOverviewPage({ studyMode = false }: { studyMode?: bo
           </div>
         ) : null}
 
-        {showDeidPanel ? (
-          <div className="status-panel deid-result-panel">
-            <div className="status-panel-header">
-              <div>
-                <h3>개인정보 비식별 결과</h3>
-                <p>
-                  외부 AI(OpenAI)에는 아래 항목을 가린 기록만 보냅니다. 방문 날짜 칸에 넣은 날짜는 타임라인을 쓰기 위해
-                  그대로 보냅니다.
-                </p>
-              </div>
-              <span className="risk-pill risk-pill-neutral">가린 곳 {deidSummary.total}건</span>
-            </div>
-
-            {deidSummary.rows.length > 0 ? (
-              <div className="deid-type-list">
-                {deidSummary.rows.map((row) => (
-                  <span key={row.type} className="deid-type-chip">
-                    {row.label} {row.distinct}개
-                    {row.occurrences > row.distinct ? ` (${row.occurrences}곳)` : ''}
-                  </span>
-                ))}
-              </div>
-            ) : (
-              <div className="empty-sections-state">
-                가린 항목이 없습니다. 기록에 식별정보가 없었거나, 자동 규칙이 잡지 못했을 수 있습니다.
-              </div>
-            )}
-
-            <div className="status-panel-footer">
-              자동 비식별은 모든 식별정보를 잡지 못합니다. 표지 없이 적힌 이름, &ldquo;3/28&rdquo;처럼 적힌 날짜, 90세 이상의
-              나이, 드문 직업이나 지명은 남을 수 있습니다. 아래에서 실제로 보낸 기록을 확인하고, 남은 식별정보가 있으면 입력한
-              기록을 고친 뒤 다시 분석하십시오.
-            </div>
-
-            {deidSummary.rows.length > 0 ? (
-              <details className="deid-details">
-                <summary>가린 내용 보기</summary>
-                <div className="deid-replacement-list">
-                  {deidSummary.records.flatMap((record) =>
-                    (record.replacementMap || []).map((item, index) => (
-                      <div key={`${record.emrId}-${item.replacement}-${index}`} className="deid-replacement-item">
-                        <span className="deid-replacement-visit">방문 {record.visitIndex}</span>
-                        <strong>{PHI_TYPE_LABELS[item.type] || item.type}</strong>
-                        <span>{item.originalText}</span>
-                        <span className="phi-arrow">→</span>
-                        <span>{item.replacement}</span>
-                        {item.occurrences > 1 ? <span className="deid-replacement-count">{item.occurrences}곳</span> : null}
-                      </div>
-                    ))
-                  )}
-                </div>
-              </details>
-            ) : null}
-
-            <details className="deid-details">
-              <summary>외부로 보낸 기록 보기 (방문 {deidSummary.records.length}회)</summary>
-              {deidSummary.records.map((record) => (
-                <div key={record.emrId} className="deid-record">
-                  <div className="deid-record-title">
-                    방문 {record.visitIndex}
-                    {record.visitDate ? ` · ${record.visitDate}` : ''}
-                  </div>
-                  <pre className="deid-record-text">{record.deidentifiedText}</pre>
-                </div>
-              ))}
-            </details>
-          </div>
-        ) : null}
+        {showDeidPanel ? <DeidResultPanel records={caseData?.deidentifiedEMRs} /> : null}
 
         <div className="status-panel status-panel-neutral">
           <div className="status-panel-header">

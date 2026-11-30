@@ -50,8 +50,8 @@ export function usageContextFromPath(originalUrl: string): UsageContext {
   if (segments[1] === 'cases' && segments[2] && !CASE_ROUTE_RESERVED.has(segments[2])) {
     return { caseId: segments[2] };
   }
-  // /api/study-write/cases/:caseId/...
-  if (segments[1] === 'study-write' && segments[2] === 'cases' && segments[3]) {
+  // /api/study-write/cases/:caseId/... 와 일반 Write 흐름 /api/write-flow/cases/:caseId/...
+  if ((segments[1] === 'study-write' || segments[1] === 'write-flow') && segments[2] === 'cases' && segments[3]) {
     return { caseId: segments[3] };
   }
   // /api/manuscript-review/:id/... (원고 검토는 사례가 아니라 검토 문서 id)

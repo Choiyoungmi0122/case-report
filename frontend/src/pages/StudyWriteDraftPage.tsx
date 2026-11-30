@@ -1,3 +1,6 @@
+import { isGeneralWriteFlowPath, writeFlowLabel, writeFlowPagePath } from '../utils/writeFlow';
+import { getReadOnlyViewCaseId } from '../utils/readOnlyView';
+import { DeidResultButton } from '../components/DeidResultPanel';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { ChangeEvent } from 'react';
 import { useNavigate, useParams } from 'react-router-dom';
@@ -224,7 +227,7 @@ export default function StudyWriteDraftPage() {
         const next = await caseApi.getStudyWriteDrafts(caseId);
         setData(next);
         const none = !next.sections.some((item) => item.draftText);
-        if (none && next.generation.status !== 'running' && !kicked.current) {
+        if (none && next.generation.status !== 'running' && !kicked.current && getReadOnlyViewCaseId() !== caseId) {
           kicked.current = true;
           setData(await caseApi.generateStudyWriteDrafts(caseId));
         }
@@ -518,7 +521,7 @@ export default function StudyWriteDraftPage() {
     return (
       <div className="sw-draft sw-draft--loading">
         <div>
-          <p className="sw-draft__eyebrow">실험용 Write · 초안 생성</p>
+          <p className="sw-draft__eyebrow">{writeFlowLabel()} · 초안 생성</p>
           <h1>답한 내용을 바탕으로 초안을 쓰고 있습니다</h1>
           <p>섹션 {done} / {total} 완료. 보통 2~3분 걸립니다. 끝난 섹션부터 열립니다.</p>
           <div className="sw-draft__progress">
@@ -542,11 +545,11 @@ export default function StudyWriteDraftPage() {
     <div className="sw-draft">
       <header className="sw-draft__header">
         <div>
-          <p className="sw-draft__eyebrow">실험용 Write · 초안</p>
+          <p className="sw-draft__eyebrow">{writeFlowLabel()} · 초안</p>
           <h1>섹션별 초안</h1>
         </div>
         <div className="sw-draft__meta">
-          {data?.experimentCode ? <span>실험번호 {data.experimentCode}</span> : null}
+          {data?.experimentCode && !isGeneralWriteFlowPath() ? <span>실험번호 {data.experimentCode}</span> : null}
           {(() => {
             const all = data ? overallCareCompliance(data.sections) : null;
             return all ? (
@@ -560,10 +563,10 @@ export default function StudyWriteDraftPage() {
               초안 생성 중 {generation?.doneSectionIds.length} / {generation?.targetSectionIds.length}
             </span>
           ) : null}
-          <button type="button" className="is-secondary" onClick={() => navigate(`/study/write/cases/${caseId}/interview`)}>
+          <button type="button" className="is-secondary" onClick={() => navigate(writeFlowPagePath(caseId, 'interview'))}>
             질의응답 보기
           </button>
-          <button type="button" disabled={running || !hasAnyDraft} onClick={() => navigate(`/study/write/cases/${caseId}/final`)}>
+          <button type="button" disabled={running || !hasAnyDraft} onClick={() => navigate(writeFlowPagePath(caseId, 'final'))}>
             {locked ? '최종 수정으로' : '최종 수정으로 (답 수정 잠김)'}
           </button>
         </div>
@@ -619,6 +622,9 @@ export default function StudyWriteDraftPage() {
           <button type="button" className="sw-draft__nav-item sw-draft__nav-record" onClick={() => setCheckOpen(true)}>
             <span>원고 검사</span>
           </button>
+          {caseId && isGeneralWriteFlowPath() ? (
+            <DeidResultButton caseId={caseId} className="sw-draft__nav-item sw-draft__nav-record" />
+          ) : null}
         </nav>
         {caseId ? (
           <ManuscriptCheckPanel

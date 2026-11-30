@@ -57,6 +57,10 @@ const CaseSchema = new mongoose.Schema(
     scaffoldState: { type: Object, default: null },
     // 실험용 Write 상태 (질의응답, 제출). Scaffold 상태와 별개.
     studyWrite: { type: Object, default: null },
+    // 일반 Write 의 질의응답 흐름 상태(2026-11-30). 모양은 studyWrite 와 같지만 칸을 따로 둔다:
+    // studyWrite 가 있으면 그 사례가 실험용 Write 로 취급되어 고정 프롬프트·실험용 비식별 규칙을 쓰게 되기 때문이다
+    // (studyWrite/flowVariant.ts).
+    writeFlow: { type: Object, default: null },
     researchState: { type: Object, default: null },
     studyConfig: { type: Object, default: null },
     finalDraft: { type: Object, default: null }

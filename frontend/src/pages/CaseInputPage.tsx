@@ -2,6 +2,7 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 import { useNavigate, useLocation } from 'react-router-dom';
 import { Case, caseApi, CaseMode, StudyWriteImportedVisit, StudyWritePresetSummary, Visit } from '../services/api';
 import RecordUploadPanel from '../components/studyWrite/RecordUploadPanel';
+import { getWriteFlowStage, writeFlowPagePath } from '../utils/writeFlow';
 import { getReviewRequiredDescription, getReviewRequiredTitle } from '../utils/caseStatusUi';
 import { getProcessStageMessage } from '../utils/uiLabels';
 import {
@@ -148,7 +149,10 @@ type HistoryTabContentProps = {
 };
 
 function isProcessedCase(caseData: Case): boolean {
-  return Boolean(caseData.sectionStates?.length || caseData.sectionDrafts?.length || caseData.finalDraft);
+  // 질의응답 흐름으로 시작한 사례는 분석이 끝나기 전에도 "진행 중인 사례"다(임시 저장이 아니다).
+  return Boolean(
+    caseData.sectionStates?.length || caseData.sectionDrafts?.length || caseData.finalDraft || caseData.writeFlow
+  );
 }
 
 function createEmptyVisit(type: '초진' | '재진' = '초진'): Visit {
@@ -304,7 +308,7 @@ function VisitsEditor({
               실험 사례 불러오기
             </button>
           ) : null}
-          {!uploadPanel ? (
+          {!(uploadPanel && researchMode) ? (
             <button
               onClick={onOpenDrafts}
               className="btn-load-draft"
@@ -319,7 +323,7 @@ function VisitsEditor({
       </div>
       {uploadPanel}
 
-      {!uploadPanel ? (
+      {!(uploadPanel && researchMode) ? (
         <div className="field-group" style={{ marginBottom: 16 }}>
           <label>증례 제목</label>
           <input
@@ -342,7 +346,7 @@ function VisitsEditor({
               placeholder="예: E01"
             />
           </div>
-          {!uploadPanel ? (
+          {!(uploadPanel && researchMode) ? (
             <div className="field-group">
               <label>세션 ID</label>
               <input type="text" value={sessionId} readOnly />
@@ -645,7 +649,7 @@ function InputTabContent({
       ) : null}
 
       <div className="actions">
-        {!uploadPanel ? (
+        {!(uploadPanel && researchMode) ? (
           <button
             onClick={onShowSaveDraftModal}
             disabled={isSaving || isSubmitting}
@@ -661,7 +665,7 @@ function InputTabContent({
         >
           {isSubmitting ? '처리 시작 중...' : pageCopy.submitLabel}
         </button>
-        {!uploadPanel ? (
+        {!(uploadPanel && researchMode) ? (
           <button
             onClick={onDelete}
             disabled={!hasTextInput || isSaving || isSubmitting}
@@ -824,21 +828,17 @@ export default function CaseInputPage({ mode = 'write', scaffoldVersion = 'v1' }
       navigate(`/study/scaffold/cases/${caseId}`);
       return;
     }
-    const path =
-      resumeStage === 'final'
-        ? `/study/write/cases/${caseId}/final`
-        : resumeStage === 'draft'
-          ? `/study/write/cases/${caseId}/draft`
-          // 그 밖(질의응답 중이거나 아직 시작 전)은 질의응답 화면. 옛 개요 화면은 쓰지 않는다.
-          : `/study/write/cases/${caseId}/interview`;
-    navigate(path);
+    // 그 밖(질의응답 중이거나 아직 시작 전)은 질의응답 화면. 옛 개요 화면은 쓰지 않는다.
+    const stage = resumeStage === 'final' ? 'final' : resumeStage === 'draft' ? 'draft' : 'interview';
+    navigate(writeFlowPagePath(caseId, stage));
   };
 
-  // 실험 사례 목록 (Write 실험). 가상환자 + 전문가 기록 프리셋
+  // 실험 사례 목록 (Write 실험). 가상환자 + 전문가 기록 프리셋.
+  // 일반 Write 에서는 서버가 예시 사례(가상환자) 한 건만 준다.
   const [presets, setPresets] = useState<StudyWritePresetSummary[]>([]);
   const [selectedPresetId, setSelectedPresetId] = useState('');
   useEffect(() => {
-    if (!(mode === 'write' && researchMode)) return;
+    if (mode !== 'write') return;
     caseApi
       .getStudyWritePresets()
       .then((items) => {
@@ -1073,6 +1073,13 @@ export default function CaseInputPage({ mode = 'write', scaffoldVersion = 'v1' }
       return;
     }
 
+    // 질의응답 흐름으로 만든 일반 Write 사례는 하던 단계의 화면으로 연다.
+    const flowStage = mode === 'write' && !researchMode ? getWriteFlowStage(caseItem) : null;
+    if (flowStage) {
+      navigate(writeFlowPagePath(caseItem.id, flowStage, true));
+      return;
+    }
+
     navigate(getOverviewPath(mode, caseItem.id));
   };
 
@@ -1270,9 +1277,10 @@ export default function CaseInputPage({ mode = 'write', scaffoldVersion = 'v1' }
         setResearchParticipantCode(mode, participantCode);
       }
 
-      // 실험용 Write: 분석은 뒤에서 돌리고, 바로 질의응답 화면으로 간다. 1회차 질문은
+      // Write(실험용·일반 모두): 분석은 뒤에서 돌리고, 바로 질의응답 화면으로 간다. 1회차 질문은
       // 분석이 필요 없어서 기다리지 않아도 된다. 분석 요청은 질의응답 화면이 보낸다.
-      if (mode === 'write' && researchMode) {
+      // 일반 Write 는 2026-11-30부터 이 흐름을 쓴다(그 전에 만든 사례는 옛 개요 화면으로 열린다).
+      if (mode === 'write') {
         await caseApi.startStudyWriteInterview(caseId, {
           inputSource: uploadedRecordSource
             ? {
@@ -1284,7 +1292,7 @@ export default function CaseInputPage({ mode = 'write', scaffoldVersion = 'v1' }
               }
             : { source: 'manual', visitCount: normalizedVisits.length }
         });
-        navigate(`/study/write/cases/${caseId}/interview`);
+        navigate(writeFlowPagePath(caseId, 'interview'));
         return;
       }
 
@@ -1426,11 +1434,15 @@ export default function CaseInputPage({ mode = 'write', scaffoldVersion = 'v1' }
             duplicateCase={duplicateCase}
             onResumeDuplicate={resumeDuplicate}
             uploadPanel={
-              mode === 'write' && researchMode ? (
+              mode === 'write' ? (
                 <>
                   {presets.length > 0 ? (
                     <div className="record-upload__presets">
-                      <span>실험 사례 불러오기 (방문 기록만, 분석은 새로 함)</span>
+                      <span>
+                        {researchMode
+                          ? '실험 사례 불러오기 (방문 기록만, 분석은 새로 함)'
+                          : '예시 사례 불러오기 (가상환자의 방문 기록. 처음 써 볼 때 쓰세요)'}
+                      </span>
                       <select value={selectedPresetId} onChange={(event) => setSelectedPresetId(event.target.value)}>
                         {presets.map((preset) => (
                           <option key={preset.id} value={preset.id}>

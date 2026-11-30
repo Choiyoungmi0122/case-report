@@ -8,6 +8,10 @@ import { exportCaseToDocx } from '../export/docxExporter';
 import { ExportLayout, ExportMode } from '../export/types';
 import { CaseModel } from '../models/caseModel';
 import { buildContentDispositionHeader } from '../utils/unicode';
+import { normalizeStudyWriteState } from '../studyWrite/interview';
+import { listAttachments } from '../studyWrite/attachments';
+import { buildStudyWriteManuscriptDocx } from '../studyWrite/manuscriptDocx';
+import { CARE_SECTION_ORDER } from '../studyWrite/careItems';
 
 /**
  * 관리자 화면용 API (2026-11-30). 전부 관리자만 부를 수 있다.
@@ -40,7 +44,17 @@ function toMember(user: any, caseCount: number) {
   };
 }
 
+/** 질의응답 흐름(일반 Write, 2026-11-30)으로 만든 사례가 어느 단계인지. 그 흐름이 아니면 null */
+function writeFlowStageOf(doc: any): 'interview' | 'draft' | 'final' | null {
+  const flow = doc?.writeFlow;
+  if (!flow) return null;
+  if (flow.submittedAt || flow.answersLockedAt) return 'final';
+  if (flow.sections && Object.keys(flow.sections).length > 0) return 'draft';
+  return 'interview';
+}
+
 function toCaseSummary(doc: any) {
+  const flowStage = writeFlowStageOf(doc);
   return {
     id: doc.id,
     title: doc.title || null,
@@ -48,7 +62,49 @@ function toCaseSummary(doc: any) {
     createdAt: doc.createdAt ? new Date(doc.createdAt).toISOString() : null,
     visitCount: Array.isArray(doc.visits) ? doc.visits.length : 0,
     processed: Boolean((doc.sectionStates || []).length || (doc.sectionDrafts || []).length),
-    hasFinalDraft: Boolean(doc.finalDraft)
+    hasFinalDraft: Boolean(doc.finalDraft),
+    // 질의응답 흐름 사례: 단계와, 받을 초안이 있는지
+    flowStage,
+    flowHasDrafts: flowStage === 'draft' || flowStage === 'final'
+  };
+}
+
+const SKIP_LABELS: Record<string, string> = {
+  not_in_record: '(기록 없음)',
+  cannot_confirm: '(확인할 수 없음)',
+  needs_follow_up: '(추후 확인 필요)'
+};
+
+/** 질의응답 흐름의 질문·답과 섹션별 채팅을 관리자 화면용으로 편다. */
+function toFlowDetail(doc: any) {
+  if (!doc?.writeFlow) return null;
+  const state = normalizeStudyWriteState(doc.writeFlow);
+  return {
+    stage: writeFlowStageOf(doc),
+    submittedAt: state.submittedAt || null,
+    interview: (state.rounds || []).flatMap((round) =>
+      (round.questions || []).map((question) => ({
+        roundNo: round.roundNo,
+        question: question.text,
+        answer:
+          question.status === 'answered'
+            ? question.answer
+            : question.status === 'deferred'
+              ? '(보류)'
+              : question.status === 'skipped'
+                ? SKIP_LABELS[String(question.skipReason || '')] || '(답하지 않음)'
+                : '(아직 답하지 않음)',
+        answeredAt: question.answeredAt || null
+      }))
+    ),
+    sectionChats: CARE_SECTION_ORDER.map((sectionId) => ({
+      sectionId: String(sectionId),
+      entries: (state.sections?.[sectionId]?.chat || []).map((entry) => ({
+        role: entry.role,
+        text: entry.text,
+        at: entry.at || null
+      }))
+    })).filter((item) => item.entries.length > 0)
   };
 }
 
@@ -61,7 +117,11 @@ const CASE_SUMMARY_FIELDS = {
   'visits.date': 1,
   'sectionStates.sectionId': 1,
   'sectionDrafts.sectionId': 1,
-  'finalDraft.generatedAt': 1
+  'finalDraft.generatedAt': 1,
+  'writeFlow.submittedAt': 1,
+  'writeFlow.answersLockedAt': 1,
+  'writeFlow.sections.TITLE.sectionId': 1,
+  'writeFlow.updatedAt': 1
 };
 
 router.get('/users', async (_req: Request, res: Response) => {
@@ -161,7 +221,9 @@ router.get('/cases/:caseId', async (req: Request, res: Response) => {
         date: visit?.date || '',
         soapText: visit?.soapText || ''
       })),
-      // 질의응답: 섹션 id 별(공통 질문은 __COMMON__)로, 묻고 답한 순서대로
+      // 질의응답 흐름(2026-11-30부터의 일반 Write): 질의응답과 섹션별 채팅
+      flow: toFlowDetail(caseData),
+      // 질의응답: 섹션 id 별(공통 질문은 __COMMON__)로, 묻고 답한 순서대로 (그 전의 일반 Write, Scaffold)
       interactions: interactions
         .filter((item) => (item.qnaHistory || []).length > 0)
         .map((item) => ({
@@ -183,6 +245,25 @@ router.get('/cases/:caseId/docx', async (req: Request, res: Response) => {
   try {
     const caseData: any = await caseModel.getCase(req.params.caseId);
     if (!caseData) return res.status(404).json({ error: '사례를 찾지 못했습니다.' });
+
+    // 질의응답 흐름 사례: 회원이 받는 것과 같은 Word(표·그림, AI 안내 상자, CARE 체크리스트 포함).
+    // 회원의 내보내기 기록에는 남기지 않는다.
+    if (caseData.mode !== 'scaffold' && writeFlowStageOf(caseData)) {
+      const state = normalizeStudyWriteState(caseData.writeFlow);
+      if (!state.sections || Object.keys(state.sections).length === 0) {
+        return res.status(409).json({ error: '아직 초안을 만들지 않은 사례입니다.' });
+      }
+      const flowBuffer = await buildStudyWriteManuscriptDocx({
+        caseId: caseData.id,
+        experimentCode: caseData.experiment_code,
+        state,
+        attachments: await listAttachments(caseData.id),
+        generalWrite: true
+      });
+      res.setHeader('Content-Type', 'application/vnd.openxmlformats-officedocument.wordprocessingml.document');
+      res.setHeader('Content-Disposition', buildContentDispositionHeader(`증례보고_초안_${caseData.experiment_code || caseData.id}.docx`));
+      return res.send(flowBuffer);
+    }
 
     const requested = String(req.query.mode || '');
     const mode: ExportMode =

@@ -1,6 +1,6 @@
 import express, { Request, Response } from 'express';
 import multer from 'multer';
-import { CaseModel } from '../models/caseModel';
+import { flowCaseModel, isGeneralWriteFlow } from '../studyWrite/flowVariant';
 import { inspectRecordFile, MAX_FILE_BYTES } from '../studyWrite/recordImport';
 import {
   addCareInfoAnswer,
@@ -43,9 +43,13 @@ import { buildContentDispositionHeader } from '../utils/unicode';
 
 /**
  * 실험용 Write 전용 경로. Scaffold 경로(/api/cases/:id/scaffold)와 파일을 공유하지 않는다.
+ *
+ * 2026-11-30: 일반 Write 도 같은 흐름을 쓴다(/api/write-flow, routes/writeFlow.ts). 일반 Write 요청에서는
+ * flowCaseModel 이 상태를 사례의 `writeFlow` 칸에 읽고 쓴다. 실험용 Write 요청에서는 전과 같이 `studyWrite` 칸이다
+ * (studyWrite/flowVariant.ts). 이 파일에서 일반 Write 만 다르게 하는 곳은 isGeneralWriteFlow() 로 가른다.
  */
 const router = express.Router();
-const caseModel = new CaseModel();
+const caseModel = flowCaseModel;
 const upload = multer({ storage: multer.memoryStorage(), limits: { fileSize: MAX_FILE_BYTES } });
 
 /**
@@ -238,7 +242,9 @@ router.post('/cases/:caseId/interview/start', async (req: Request, res: Response
         !state.processingRequestedAt &&
         !state.analysisSource &&
         state.inputSource?.source === 'preset' &&
-        !(Array.isArray(caseData.sectionDrafts) && caseData.sectionDrafts.length > 0)
+        !(Array.isArray(caseData.sectionDrafts) && caseData.sectionDrafts.length > 0) &&
+        // 미리 돌린 분석은 실험용 프롬프트로 만든 것이다. 일반 Write 는 자기 분석을 새로 돌린다.
+        !isGeneralWriteFlow()
       ) {
         const analysis = preparedAnalysisForCase(caseData, state.inputSource.presetId);
         if (analysis) {
@@ -261,6 +267,7 @@ router.post('/cases/:caseId/interview/start', async (req: Request, res: Response
       // 다시 켜려면 STUDY_WRITE_PREPARED_QUESTIONS=1 (실험 설계를 바꾸는 일이므로 연구자 결정 필요).
       const prepared =
         process.env.STUDY_WRITE_PREPARED_QUESTIONS === '1' &&
+        !isGeneralWriteFlow() &&
         state.rounds.length === 0 &&
         state.inputSource?.source === 'preset'
           ? preparedQuestionsForCase(caseData, state.inputSource.presetId)
@@ -1097,11 +1104,13 @@ router.get('/cases/:caseId/manuscript.docx', async (req: Request, res: Response)
     if (!caseData) return res.status(404).json({ error: 'Case not found' });
     const state = normalizeStudyWriteState(caseData.studyWrite);
     const attachments = await listAttachments(caseData.id);
+    const generalWrite = isGeneralWriteFlow();
     const buffer = await buildStudyWriteManuscriptDocx({
       caseId: caseData.id,
       experimentCode: caseData.experiment_code,
       state,
-      attachments
+      attachments,
+      generalWrite
     });
     // 내보낸 기록을 남긴다 (연구용 내보내기의 exportLogs 와 같은 자리).
     await serialize(req.params.caseId, async () => {
@@ -1110,7 +1119,14 @@ router.get('/cases/:caseId/manuscript.docx', async (req: Request, res: Response)
       await caseModel.updateCase(latest.id, {
         exportLogs: [
           ...logs,
-          { exportId: `export_${Date.now()}`, requestedAt: new Date().toISOString(), mode: 'study_write_manuscript', layout: 'sections', succeeded: true, fileName: 'case-report_study-write.docx' }
+          {
+            exportId: `export_${Date.now()}`,
+            requestedAt: new Date().toISOString(),
+            mode: generalWrite ? 'write_flow_manuscript' : 'study_write_manuscript',
+            layout: 'sections',
+            succeeded: true,
+            fileName: generalWrite ? 'case-report_write.docx' : 'case-report_study-write.docx'
+          }
         ]
       } as any);
     });

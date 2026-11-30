@@ -1,6 +1,6 @@
 import type { Express, NextFunction, Request, Response } from 'express';
 import { CaseModel as CaseMongoModel, StudyWriteCaseModel } from '../db/schema';
-import { getAuthUser, sendAuthRequired } from './session';
+import { getAuthUser, requireLogin, sendAuthRequired } from './session';
 
 /**
  * 사례 접근 관문 (2026-11-30).
@@ -123,4 +123,7 @@ export function mountAccessGates(app: Express) {
   app.use('/api/study-write', requireStudyAdmin);
   app.use('/api/cases', caseAccessGate);
   app.use('/api/study-write/cases', caseAccessGate);
+  // 일반 Write 의 질의응답 흐름(routes/writeFlow.ts): 로그인한 회원이 자기 사례에만 쓴다.
+  app.use('/api/write-flow', requireLogin);
+  app.use('/api/write-flow/cases', caseAccessGate);
 }

@@ -12,6 +12,7 @@ import researchRouter from './routes/research';
 import scaffoldRouter from './routes/scaffold';
 import sectionsRouter from './routes/sections';
 import studyWriteRouter from './routes/studyWrite';
+import writeFlowRouter from './routes/writeFlow';
 import { usageContextMiddleware } from './llm/usageContext';
 import adminRouter from './routes/admin';
 import authRouter from './routes/auth';
@@ -78,6 +79,7 @@ app.use('/api/cases', sectionsRouter);
 app.use('/api/cases', scaffoldRouter);
 app.use('/api/research', researchRouter);
 app.use('/api/study-write', studyWriteRouter);
+app.use('/api/write-flow', writeFlowRouter);
 app.use('/api/manuscript-review', manuscriptReviewRouter);
 
 app.get('/health', (_req, res) => {

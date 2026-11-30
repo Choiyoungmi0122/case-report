@@ -1,3 +1,5 @@
+import { isGeneralWriteFlow } from './flowVariant';
+import { isSameQuestionTopic } from '../questions/writeQuestionFilters';
 import { randomUUID } from 'crypto';
 import { CARE_ITEMS_BY_SECTION } from './careItems';
 import { promptMeta } from '../llm/promptRegistry';
@@ -429,8 +431,15 @@ type OutboundContext = ReturnType<typeof createOutboundDeidContext>;
 async function deidentifyAnswer(answer: string, context: OutboundContext): Promise<string> {
   if (!answer.trim()) return '';
   // 날짜는 가리지 않는다 (실험용 Write 정책). 이름·연락처 등은 가린다.
+  // 일반 Write 흐름: 회원은 이름을 지우지 않은 원래 기록을 넣으므로, 가벼운 이름 규칙(anonymized_record) 대신
+  // 기본 규칙 전체로 가린다. 답에 적은 날짜는 원고에 써야 하므로 그대로 둔다.
   return (
-    await deidentifyOutboundText(answer, { sharedContext: context, dateMode: 'KEEP', detectionProfile: 'anonymized_record' })
+    await deidentifyOutboundText(
+      answer,
+      isGeneralWriteFlow()
+        ? { sharedContext: context, dateMode: 'KEEP' }
+        : { sharedContext: context, dateMode: 'KEEP', detectionProfile: 'anonymized_record' }
+    )
   ).text;
 }
 
@@ -584,8 +593,10 @@ export async function generateNextRound(
     throw new Error('다음 질문을 만들지 못했습니다. 잠시 뒤 "다시 시도"를 눌러 주세요.');
   }
 
+  // 일반 Write 흐름만: 이미 답한 것을 다시 묻는 질문을 뺀다. 실험용 Write 는 실험 때와 같이 그대로 둔다.
+  const candidates = isGeneralWriteFlow() ? dropAlreadyAskedTopics(output.questions, state) : output.questions;
   const { picked, unmappable } = pickGeneratedQuestions(
-    output.questions,
+    candidates,
     allQuestions(state).map((question) => question.text),
     Math.min(state.questionBudget.perRound, remaining)
   );
@@ -593,6 +604,29 @@ export async function generateNextRound(
 }
 
 type GeneratedQuestion = { question: string; targetSectionIds: Array<string | number>; careItem: string; rationale?: string };
+
+/**
+ * 일반 Write 흐름: 다시 묻는 질문을 거른다 (2026-11-30).
+ * 1회차의 사례 전체 질문(보고 이유, 핵심 메시지, 동의)에 답했는데도 다음 회차가 같은 것을 표현만 바꿔 다시 묻는 일이 있다
+ * (가상환자 사례에서 2회차 3개가 모두 그랬다). 프롬프트(SW-Q2)는 실험용 Write 와 함께 쓰는 고정본이라 고치지 않고 코드로 거른다.
+ *  - 1회차 고정 질문에 답한 CARE 세부 항목만 다루는 질문
+ *  - 이미 물은 질문과 주제가 같은 질문 (일반 Write 의 재질문 판정과 같은 기준, questions/writeQuestionFilters.ts)
+ */
+function dropAlreadyAskedTopics(questions: GeneratedQuestion[], state: StudyWriteState): GeneratedQuestion[] {
+  const asked = allQuestions(state);
+  const codesOf = (careItem: string) => String(careItem || '').toLowerCase().match(/\d{1,2}[a-d]?/g) || [];
+  const answeredCaseCodes = new Set<string>();
+  for (const question of asked) {
+    if (question.source === 'fixed' && question.status === 'answered') {
+      for (const code of codesOf(question.careItem || '')) answeredCaseCodes.add(code);
+    }
+  }
+  return questions.filter((candidate) => {
+    const codes = codesOf(candidate.careItem);
+    if (codes.length > 0 && codes.every((code) => answeredCaseCodes.has(code))) return false;
+    return !asked.some((question) => isSameQuestionTopic(candidate.question, question.text));
+  });
+}
 
 /** 체인이 낸 질문을 거른다: 섹션을 알아볼 수 없는 것, 이미 물은 것, 같은 세부 항목의 두 번째 질문을 버리고 limit 개까지 */
 function pickGeneratedQuestions(questions: GeneratedQuestion[], alreadyAsked: string[], limit: number) {

@@ -1,3 +1,4 @@
+import { writeFlowApiBase } from '../utils/writeFlow';
 import axios from 'axios';
 import {
   READ_ONLY_VIEW_HEADER,
@@ -582,6 +583,8 @@ export interface ChainPerformanceLog {
 }
 
 export interface Case {
+  /** 일반 Write 의 질의응답 흐름 상태. 있으면 그 흐름의 화면으로 연다 (utils/writeFlow.ts 의 getWriteFlowStage) */
+  writeFlow?: any;
   /** Publication-safe copy of `title`; the raw title is kept in `title`. */
   displayTitle?: string;
   id: string;
@@ -1670,7 +1673,7 @@ export const caseApi = {
   },
 
   getStudyWriteInterview: async (caseId: string) => {
-    const response = await api.get<StudyWriteInterviewResponse>(`/study-write/cases/${caseId}/interview`);
+    const response = await api.get<StudyWriteInterviewResponse>(`${writeFlowApiBase()}/cases/${caseId}/interview`);
     return response.data;
   },
 
@@ -1678,7 +1681,7 @@ export const caseApi = {
     caseId: string,
     body: { processingRequested?: boolean; inputSource?: StudyWriteInputSource | null } = {}
   ) => {
-    const response = await api.post<StudyWriteInterviewResponse>(`/study-write/cases/${caseId}/interview/start`, body);
+    const response = await api.post<StudyWriteInterviewResponse>(`${writeFlowApiBase()}/cases/${caseId}/interview/start`, body);
     return response.data;
   },
 
@@ -1686,45 +1689,45 @@ export const caseApi = {
     caseId: string,
     body: { questionId: string; answer?: string; skipped?: boolean; skipReason?: StudyWriteSkipReason; deferred?: boolean }
   ) => {
-    const response = await api.post<StudyWriteInterviewResponse>(`/study-write/cases/${caseId}/interview/answer`, body);
+    const response = await api.post<StudyWriteInterviewResponse>(`${writeFlowApiBase()}/cases/${caseId}/interview/answer`, body);
     return response.data;
   },
 
   nextStudyWriteRound: async (caseId: string) => {
     const response = await api.post<StudyWriteInterviewResponse & { stopReason?: string | null }>(
-      `/study-write/cases/${caseId}/interview/next-round`
+      `${writeFlowApiBase()}/cases/${caseId}/interview/next-round`
     );
     return response.data;
   },
 
   /** reason: 어느 경로로 끝냈는지 (서버 종료 기록·연구 이벤트용, 화면 동작과 무관) */
   finishStudyWriteInterview: async (caseId: string, reason?: 'participant_button' | 'budget_reached') => {
-    const response = await api.post<StudyWriteInterviewResponse>(`/study-write/cases/${caseId}/interview/finish`, reason ? { reason } : {});
+    const response = await api.post<StudyWriteInterviewResponse>(`${writeFlowApiBase()}/cases/${caseId}/interview/finish`, reason ? { reason } : {});
     return response.data;
   },
 
   getStudyWritePresets: async () => {
-    const response = await api.get<{ presets: StudyWritePresetSummary[] }>('/study-write/presets');
+    const response = await api.get<{ presets: StudyWritePresetSummary[] }>(`${writeFlowApiBase()}/presets`);
     return response.data.presets;
   },
 
   getStudyWritePreset: async (presetId: string) => {
-    const response = await api.get<StudyWritePreset>(`/study-write/presets/${encodeURIComponent(presetId)}`);
+    const response = await api.get<StudyWritePreset>(`${writeFlowApiBase()}/presets/${encodeURIComponent(presetId)}`);
     return response.data;
   },
 
   getStudyWriteDrafts: async (caseId: string) => {
-    const response = await api.get<StudyWriteDraftsResponse>(`/study-write/cases/${caseId}/drafts`);
+    const response = await api.get<StudyWriteDraftsResponse>(`${writeFlowApiBase()}/cases/${caseId}/drafts`);
     return response.data;
   },
 
   generateStudyWriteDrafts: async (caseId: string, sectionIds?: string[]) => {
-    const response = await api.post<StudyWriteDraftsResponse>(`/study-write/cases/${caseId}/drafts/generate`, { sectionIds });
+    const response = await api.post<StudyWriteDraftsResponse>(`${writeFlowApiBase()}/cases/${caseId}/drafts/generate`, { sectionIds });
     return response.data;
   },
 
   reviseStudyWriteSection: async (caseId: string, sectionId: string, instruction: string, selectedText?: string) => {
-    const response = await api.post<StudyWriteDraftsResponse>(`/study-write/cases/${caseId}/sections/${sectionId}/revise`, {
+    const response = await api.post<StudyWriteDraftsResponse>(`${writeFlowApiBase()}/cases/${caseId}/sections/${sectionId}/revise`, {
       instruction,
       ...(selectedText ? { selectedText } : {})
     });
@@ -1740,35 +1743,35 @@ export const caseApi = {
       droppedCount: number;
       failedSections: string[];
       findings: StudyWriteManuscriptFinding[];
-    }>(`/study-write/cases/${caseId}/manuscript-check/ai`, {}, { timeout: 400000 });
+    }>(`${writeFlowApiBase()}/cases/${caseId}/manuscript-check/ai`, {}, { timeout: 400000 });
     return response.data;
   },
 
   /** 원고 검사 (코드 검사) */
   checkStudyWriteManuscript: async (caseId: string) => {
     const response = await api.get<{ checkedAt: string; findings: StudyWriteManuscriptFinding[] }>(
-      `/study-write/cases/${caseId}/manuscript-check`
+      `${writeFlowApiBase()}/cases/${caseId}/manuscript-check`
     );
     return response.data;
   },
 
   /** 수정 요청 채팅의 "질문 받기": 이 섹션을 더 자세히 쓰기 위한 AI 질문을 채팅에 남긴다 */
   askStudyWriteChatQuestion: async (caseId: string, sectionId: string) => {
-    const response = await api.post<StudyWriteDraftsResponse>(`/study-write/cases/${caseId}/sections/${sectionId}/chat-question`);
+    const response = await api.post<StudyWriteDraftsResponse>(`${writeFlowApiBase()}/cases/${caseId}/sections/${sectionId}/chat-question`);
     return response.data;
   },
 
   /** "질문 받기"의 질문 건너뛰기 (저장된다) */
   skipStudyWriteChatQuestion: async (caseId: string, sectionId: string, entryId: string) => {
     const response = await api.post<StudyWriteDraftsResponse>(
-      `/study-write/cases/${caseId}/sections/${sectionId}/chat-question/${entryId}/skip`
+      `${writeFlowApiBase()}/cases/${caseId}/sections/${sectionId}/chat-question/${entryId}/skip`
     );
     return response.data;
   },
 
   /** "질문 받기"의 답: 질의응답에 저장하고 그 답으로 섹션을 고쳐 쓴다 */
   answerStudyWriteChatQuestion: async (caseId: string, sectionId: string, entryId: string, answer: string) => {
-    const response = await api.post<StudyWriteDraftsResponse>(`/study-write/cases/${caseId}/sections/${sectionId}/revise`, {
+    const response = await api.post<StudyWriteDraftsResponse>(`${writeFlowApiBase()}/cases/${caseId}/sections/${sectionId}/revise`, {
       chatAnswer: { entryId, answer }
     });
     return response.data;
@@ -1776,14 +1779,14 @@ export const caseApi = {
 
   /** 제목 섹션의 제목 또는 핵심 단어만 AI 가 다시 만든다 (다른 줄은 그대로) */
   regenerateStudyWriteTitlePart: async (caseId: string, part: 'title' | 'keywords') => {
-    const response = await api.post<StudyWriteDraftsResponse>(`/study-write/cases/${caseId}/sections/TITLE/revise`, {
+    const response = await api.post<StudyWriteDraftsResponse>(`${writeFlowApiBase()}/cases/${caseId}/sections/TITLE/revise`, {
       regeneratePart: part
     });
     return response.data;
   },
 
   saveStudyWriteSectionDraft: async (caseId: string, sectionId: string, draftText: string, options: { recheckCare?: boolean } = {}) => {
-    const response = await api.put<StudyWriteDraftsResponse>(`/study-write/cases/${caseId}/sections/${sectionId}/draft`, {
+    const response = await api.put<StudyWriteDraftsResponse>(`${writeFlowApiBase()}/cases/${caseId}/sections/${sectionId}/draft`, {
       draftText,
       ...(options.recheckCare ? { recheckCare: true } : {})
     });
@@ -1792,7 +1795,7 @@ export const caseApi = {
 
   /** 직접 수정 뒤 전체가 괜찮은지 AI 가 점검하고, 어긋나는 곳만 다듬는다 */
   reviewStudyWriteSectionAfterEdit: async (caseId: string, sectionId: string) => {
-    const response = await api.post<StudyWriteDraftsResponse>(`/study-write/cases/${caseId}/sections/${sectionId}/revise`, {
+    const response = await api.post<StudyWriteDraftsResponse>(`${writeFlowApiBase()}/cases/${caseId}/sections/${sectionId}/revise`, {
       reviewAfterEdit: true
     });
     return response.data;
@@ -1802,69 +1805,69 @@ export const caseApi = {
     const formData = new FormData();
     formData.append('file', file);
     formData.append('caption', caption);
-    const response = await api.post<StudyWriteAttachment>(`/study-write/cases/${caseId}/sections/${sectionId}/attachments`, formData, {
+    const response = await api.post<StudyWriteAttachment>(`${writeFlowApiBase()}/cases/${caseId}/sections/${sectionId}/attachments`, formData, {
       headers: { 'Content-Type': 'multipart/form-data' }
     });
     return response.data;
   },
 
   updateStudyWriteAttachmentCaption: async (caseId: string, attachmentId: string, caption: string) => {
-    const response = await api.put<StudyWriteAttachment>(`/study-write/cases/${caseId}/attachments/${attachmentId}`, { caption });
+    const response = await api.put<StudyWriteAttachment>(`${writeFlowApiBase()}/cases/${caseId}/attachments/${attachmentId}`, { caption });
     return response.data;
   },
 
   deleteStudyWriteAttachment: async (caseId: string, attachmentId: string) => {
-    const response = await api.delete<{ success: boolean }>(`/study-write/cases/${caseId}/attachments/${attachmentId}`);
+    const response = await api.delete<{ success: boolean }>(`${writeFlowApiBase()}/cases/${caseId}/attachments/${attachmentId}`);
     return response.data;
   },
 
   /** 첫 기록일을 넣거나(YYYY-MM-DD) 지운다(null) */
   setStudyWriteDateAnchor: async (caseId: string, date: string | null, format: 'iso' | 'ko' = 'iso') => {
-    const response = await api.put<StudyWriteDraftsResponse>(`/study-write/cases/${caseId}/date-anchor`, { date, format });
+    const response = await api.put<StudyWriteDraftsResponse>(`${writeFlowApiBase()}/cases/${caseId}/date-anchor`, { date, format });
     return response.data;
   },
 
   /** CARE 점검의 "기록에 없음" 항목에 사용자가 정보를 직접 넣는다 */
   addStudyWriteCareInfo: async (caseId: string, sectionId: string, body: { code: string; answer: string; question?: string }) => {
-    const response = await api.post<StudyWriteDraftsResponse>(`/study-write/cases/${caseId}/sections/${sectionId}/care-info`, body);
+    const response = await api.post<StudyWriteDraftsResponse>(`${writeFlowApiBase()}/cases/${caseId}/sections/${sectionId}/care-info`, body);
     return response.data;
   },
 
   /** CARE 점검의 "없음" 항목을 쓰기 위한 질문을 받는다 (저장하지 않음) */
   /** 초안은 그대로 두고 CARE 점검만 다시 */
   recheckStudyWriteCare: async (caseId: string, sectionId: string) => {
-    const response = await api.post<StudyWriteDraftsResponse>(`/study-write/cases/${caseId}/sections/${sectionId}/care-check`);
+    const response = await api.post<StudyWriteDraftsResponse>(`${writeFlowApiBase()}/cases/${caseId}/sections/${sectionId}/care-check`);
     return response.data;
   },
 
   askStudyWriteCareQuestion: async (caseId: string, sectionId: string, code: string) => {
     const response = await api.post<{ code: string; question: string; hint: string; generated: boolean }>(
-      `/study-write/cases/${caseId}/sections/${sectionId}/care-question`,
+      `${writeFlowApiBase()}/cases/${caseId}/sections/${sectionId}/care-question`,
       { code }
     );
     return response.data;
   },
 
   lockStudyWriteAnswers: async (caseId: string) => {
-    const response = await api.post<StudyWriteDraftsResponse>(`/study-write/cases/${caseId}/lock-answers`);
+    const response = await api.post<StudyWriteDraftsResponse>(`${writeFlowApiBase()}/cases/${caseId}/lock-answers`);
     return response.data;
   },
 
   submitStudyWrite: async (caseId: string) => {
-    const response = await api.post<StudyWriteDraftsResponse>(`/study-write/cases/${caseId}/submit`);
+    const response = await api.post<StudyWriteDraftsResponse>(`${writeFlowApiBase()}/cases/${caseId}/submit`);
     return response.data;
   },
 
-  studyWriteManuscriptUrl: (caseId: string) => `/api/study-write/cases/${caseId}/manuscript.docx`,
+  studyWriteManuscriptUrl: (caseId: string) => `/api${writeFlowApiBase()}/cases/${caseId}/manuscript.docx`,
 
   studyWriteAttachmentFileUrl: (caseId: string, attachmentId: string) =>
-    `/api/study-write/cases/${caseId}/attachments/${attachmentId}/file`,
+    `/api${writeFlowApiBase()}/cases/${caseId}/attachments/${attachmentId}/file`,
 
   /** 실험용 Write: 올린 xlsx/docx 의 내용을 읽어 온다. 파일은 서버에 남지 않는다. */
   inspectStudyWriteFile: async (file: File) => {
     const formData = new FormData();
     formData.append('file', file);
-    const response = await api.post<StudyWriteInspectResult>('/study-write/inspect', formData, {
+    const response = await api.post<StudyWriteInspectResult>(`${writeFlowApiBase()}/inspect`, formData, {
       headers: {
         'Content-Type': 'multipart/form-data'
       }
@@ -2233,12 +2236,22 @@ export interface AdminCaseSummary {
   processed: boolean;
   hasFinalDraft: boolean;
   experimentCode?: string | null;
+  /** 질의응답 흐름으로 만든 사례의 단계. 그 흐름이 아니면 null */
+  flowStage?: 'interview' | 'draft' | 'final' | null;
+  flowHasDrafts?: boolean;
 }
 
 export interface AdminCaseDetail {
   case: AdminCaseSummary;
   owner: { id: string; name: string; email: string; affiliation: string } | null;
   visits: Array<{ index: number; type: string; date: string; soapText: string }>;
+  /** 질의응답 흐름 사례: 질의응답과 섹션별 채팅 */
+  flow?: {
+    stage: 'interview' | 'draft' | 'final' | null;
+    submittedAt: string | null;
+    interview: Array<{ roundNo: number; question: string; answer: string; answeredAt: string | null }>;
+    sectionChats: Array<{ sectionId: string; entries: Array<{ role: 'user' | 'assistant'; text: string; at: string | null }> }>;
+  } | null;
   interactions: Array<{
     sectionId: string;
     qnaHistory: Array<{ question: string; answer: string; timestamp: string | null }>;
