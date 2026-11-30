@@ -14,10 +14,32 @@ import {
   MANUSCRIPT_REVIEW_SECTION_IDS
 } from '../manuscriptReview/types';
 import { runImportedManuscriptReview } from '../manuscriptReview/adapters';
+import { getAuthUser, requireLogin } from '../auth/session';
 
 const router = express.Router();
 const upload = multer({ storage: multer.memoryStorage() });
 const manuscriptReviewModel = new ManuscriptReviewModel();
+
+// 원고 리뷰는 로그인한 회원만 쓴다. 올린 원고는 올린 회원과 관리자만 연다(2026-11-30).
+router.use(requireLogin);
+
+router.param('id', async (req: Request, res: Response, next, id: string) => {
+  try {
+    const review: any = await manuscriptReviewModel.getById(id);
+    if (!review) {
+      res.status(404).json({ error: 'Manuscript review not found.' });
+      return;
+    }
+    const user = getAuthUser(req)!;
+    if (user.role !== 'admin' && review.ownerId !== user.id) {
+      res.status(403).json({ error: '이 원고 리뷰를 볼 권한이 없습니다.' });
+      return;
+    }
+    next();
+  } catch (error) {
+    next(error);
+  }
+});
 
 function isManuscriptReviewSectionId(value: string): value is ManuscriptReviewSectionId {
   return MANUSCRIPT_REVIEW_SECTION_IDS.includes(value as ManuscriptReviewSectionId);
@@ -98,6 +120,7 @@ router.post('/import', upload.single('file'), async (req: Request, res: Response
     const manualConfirmationRequired = sectionCandidates.some((candidate) => candidate.status === 'PENDING');
 
     const id = await manuscriptReviewModel.create({
+      ownerId: getAuthUser(req)!.id,
       sourceType: 'imported_manuscript',
       fileName: file.originalname,
       parseStatus: manualConfirmationRequired ? 'NEEDS_SECTION_CONFIRMATION' : 'PARSED',

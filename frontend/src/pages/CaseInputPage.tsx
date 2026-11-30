@@ -923,7 +923,8 @@ export default function CaseInputPage({ mode = 'write', scaffoldVersion = 'v1' }
   const loadCases = async () => {
     try {
       setIsLoadingCases(true);
-      const data = await caseApi.getAllCases(mode);
+      // 일반 화면에서는 로그인한 회원 자신의 사례만, 실험 화면에서는 전처럼 실험 사례 목록
+      const data = await caseApi.getAllCases(mode, researchMode ? undefined : 'mine');
       setCases(data.cases);
     } catch (nextError: any) {
       console.error('Failed to load cases:', nextError);
@@ -935,7 +936,8 @@ export default function CaseInputPage({ mode = 'write', scaffoldVersion = 'v1' }
   const loadDraftCases = async () => {
     try {
       setIsLoadingDrafts(true);
-      const data = await caseApi.getAllCases(mode);
+      // 일반 화면에서는 로그인한 회원 자신의 사례만, 실험 화면에서는 전처럼 실험 사례 목록
+      const data = await caseApi.getAllCases(mode, researchMode ? undefined : 'mine');
       setDraftCases(data.cases.filter((caseItem) => !isProcessedCase(caseItem)));
     } catch (nextError: any) {
       console.error('Failed to load draft cases:', nextError);

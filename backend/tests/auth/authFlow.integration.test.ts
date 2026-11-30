@@ -1,0 +1,370 @@
+/**
+ * 회원가입 → 이메일 인증 → 관리자 승인 → 로그인, 그리고 사례 주인 구분(2026-11-30).
+ *
+ * 실제 MongoDB 를 쓴다(연구 DB 가 아니라 이름 뒤에 _auth_integration_test 를 붙인 DB). 끝나면 그 DB 를 지운다.
+ * 메일은 보내지 않고 가로챈다. LLM 은 부르지 않는다.
+ */
+import assert from 'node:assert/strict';
+import type { AddressInfo } from 'node:net';
+import dotenv from 'dotenv';
+import express from 'express';
+
+dotenv.config();
+
+function buildTestMongoUri() {
+  const configured = process.env.MONGODB_TEST_URI || process.env.MONGODB_URI;
+  if (!configured) return 'mongodb://127.0.0.1:27017/care_auth_integration_test';
+  const parsed = new URL(configured);
+  const sourceDbName = parsed.pathname.replace(/^\//, '') || 'care';
+  parsed.pathname = `/${sourceDbName}_auth_integration_test`;
+  return parsed.toString();
+}
+
+async function run() {
+  process.env.MONGODB_URI = buildTestMongoUri();
+  process.env.LLM_USAGE_LOG_DISABLED = '1';
+
+  const [
+    { CaseModel, initDatabase },
+    { default: casesRouter },
+    { default: researchRouter },
+    { default: authRouter },
+    { default: adminRouter },
+    { attachAuth },
+    { caseAccessGate },
+    { __setMailSenderForTests },
+    { UserModel },
+    { hashPassword, newId, verifyPassword },
+    { tooManyAttempts, __resetRateLimitsForTests },
+    mongooseModule
+  ] = await Promise.all([
+    import('../../src/db/schema'),
+    import('../../src/routes/cases'),
+    import('../../src/routes/research'),
+    import('../../src/routes/auth'),
+    import('../../src/routes/admin'),
+    import('../../src/auth/session'),
+    import('../../src/auth/caseAccess'),
+    import('../../src/auth/mailer'),
+    import('../../src/auth/models'),
+    import('../../src/auth/crypto'),
+    import('../../src/auth/rateLimit'),
+    import('mongoose')
+  ]);
+  const mongoose = mongooseModule.default;
+
+  // ---------------------------------------------------------------- DB 없이 확인되는 것
+  const hashed = await hashPassword('correct horse');
+  assert.ok(hashed.startsWith('scrypt$'));
+  assert.ok(!hashed.includes('correct horse'));
+  assert.equal(await verifyPassword('correct horse', hashed), true);
+  assert.equal(await verifyPassword('wrong horse', hashed), false);
+  assert.equal(await verifyPassword('x', 'not-a-hash'), false);
+
+  __resetRateLimitsForTests();
+  assert.equal(tooManyAttempts('k', 2, 1000), false);
+  assert.equal(tooManyAttempts('k', 2, 1000), false);
+  assert.equal(tooManyAttempts('k', 2, 1000), true);
+  __resetRateLimitsForTests();
+
+  // ---------------------------------------------------------------- 서버
+  await initDatabase();
+  await mongoose.connection.dropDatabase();
+  await UserModel.syncIndexes();
+
+  const sentMails: Array<{ to: string; subject: string; text: string }> = [];
+  __setMailSenderForTests((mail) => {
+    sentMails.push(mail);
+  });
+  const lastCodeFor = (email: string) => {
+    const mail = [...sentMails].reverse().find((item) => item.to === email && /인증 코드: \d{6}/.test(item.text));
+    assert.ok(mail, `no code mail for ${email}`);
+    return mail!.text.match(/인증 코드: (\d{6})/)![1];
+  };
+
+  const app = express();
+  app.use(express.json());
+  app.use('/api', attachAuth);
+  app.use('/api/auth', authRouter);
+  app.use('/api/admin', adminRouter);
+  app.use('/api/cases', caseAccessGate);
+  app.use('/api/cases', casesRouter);
+  app.use('/api/research', researchRouter);
+  const server = app.listen(0, '127.0.0.1');
+  await new Promise<void>((resolve) => server.once('listening', () => resolve()));
+  const baseUrl = `http://127.0.0.1:${(server.address() as AddressInfo).port}/api`;
+
+  /** 쿠키를 들고 다니는 요청자 하나 = 브라우저 하나 */
+  function client() {
+    let cookie = '';
+    return async (method: string, path: string, body?: unknown) => {
+      const response = await fetch(`${baseUrl}${path}`, {
+        method,
+        headers: { 'Content-Type': 'application/json', ...(cookie ? { Cookie: cookie } : {}) },
+        body: body === undefined ? undefined : JSON.stringify(body)
+      });
+      const setCookie = response.headers.get('set-cookie');
+      if (setCookie) {
+        assert.match(setCookie, /HttpOnly/);
+        assert.match(setCookie, /SameSite=Lax/);
+        const pair = setCookie.split(';')[0];
+        cookie = pair.endsWith('=') ? '' : pair;
+      }
+      const isJson = (response.headers.get('content-type') || '').includes('json');
+      return { status: response.status, data: isJson ? ((await response.json()) as any) : null };
+    };
+  }
+
+  try {
+    const anonymous = client();
+    const alice = client();
+    const bob = client();
+    const admin = client();
+
+    const signup = (overrides: Record<string, unknown> = {}) => ({
+      name: '김가입',
+      phone: '010-1234-5678',
+      affiliation: '시험대학교 한의과대학',
+      email: 'Alice@Example.com',
+      password: 'alice-password-1',
+      consent: true,
+      ...overrides
+    });
+
+    // ---------------------------------------------------------------- 가입 입력 확인
+    assert.equal((await anonymous('GET', '/auth/me')).data.user, null);
+    assert.equal((await alice('POST', '/auth/signup', signup({ consent: false }))).status, 400);
+    assert.equal((await alice('POST', '/auth/signup', signup({ phone: '12' }))).status, 400);
+    assert.equal((await alice('POST', '/auth/signup', signup({ email: 'not-an-email' }))).status, 400);
+    assert.equal((await alice('POST', '/auth/signup', signup({ password: 'short' }))).status, 400);
+    assert.equal((await alice('POST', '/auth/signup', signup({ affiliation: ' ' }))).status, 400);
+    assert.equal(sentMails.length, 0);
+
+    // ---------------------------------------------------------------- 가입 → 코드 메일
+    const signedUp = await alice('POST', '/auth/signup', signup());
+    assert.equal(signedUp.status, 200);
+    assert.equal(signedUp.data.email, 'alice@example.com');
+    assert.equal(JSON.stringify(signedUp.data).match(/\d{6}/), null, '응답에 코드가 들어가면 안 된다');
+    const aliceCode = lastCodeFor('alice@example.com');
+
+    const stored: any = await UserModel.findOne({ email: 'alice@example.com' }).lean().exec();
+    assert.equal(stored.status, 'pending_email');
+    assert.equal(stored.role, 'user');
+    assert.ok(!JSON.stringify(stored).includes('alice-password-1'), '비밀번호 원문을 저장하면 안 된다');
+
+    // 인증 전에는 로그인되지 않는다
+    const earlyLogin = await alice('POST', '/auth/login', { email: 'alice@example.com', password: 'alice-password-1' });
+    assert.equal(earlyLogin.status, 403);
+    assert.equal(earlyLogin.data.code, 'EMAIL_NOT_VERIFIED');
+
+    // 바로 다시 받으려 하면 기다리라고 한다
+    assert.equal((await alice('POST', '/auth/resend-code', { email: 'alice@example.com' })).status, 429);
+
+    // 틀린 코드, 맞는 코드
+    const wrongCode = aliceCode === '000000' ? '000001' : '000000';
+    assert.equal((await alice('POST', '/auth/verify-email', { email: 'alice@example.com', code: wrongCode })).status, 400);
+    const verified = await alice('POST', '/auth/verify-email', { email: 'alice@example.com', code: aliceCode });
+    assert.equal(verified.status, 200);
+    assert.equal(verified.data.status, 'pending_approval');
+    // 쓴 코드는 다시 쓸 수 없다
+    assert.equal((await alice('POST', '/auth/verify-email', { email: 'alice@example.com', code: aliceCode })).status, 400);
+
+    // 승인 전에는 로그인되지 않는다
+    const pendingLogin = await alice('POST', '/auth/login', { email: 'alice@example.com', password: 'alice-password-1' });
+    assert.equal(pendingLogin.status, 403);
+    assert.equal(pendingLogin.data.code, 'PENDING_APPROVAL');
+    // 같은 이메일로 다시 가입할 수 없다
+    assert.equal((await bob('POST', '/auth/signup', signup())).status, 409);
+
+    // ---------------------------------------------------------------- 관리자
+    await UserModel.create({
+      id: newId('user'),
+      email: 'admin@example.com',
+      name: '관리자',
+      phone: '-',
+      affiliation: '-',
+      passwordHash: await hashPassword('admin-password-1'),
+      status: 'approved',
+      role: 'admin',
+      createdAt: new Date()
+    });
+    assert.equal((await anonymous('GET', '/admin/users')).status, 401);
+    assert.equal((await admin('POST', '/auth/login', { email: 'admin@example.com', password: 'nope-nope' })).status, 401);
+    const adminLogin = await admin('POST', '/auth/login', { email: 'admin@example.com', password: 'admin-password-1' });
+    assert.equal(adminLogin.status, 200);
+    assert.equal(adminLogin.data.user.role, 'admin');
+    assert.equal(JSON.stringify(adminLogin.data).includes('passwordHash'), false);
+
+    const members = await admin('GET', '/admin/users');
+    assert.equal(members.status, 200);
+    const aliceMember = members.data.users.find((user: any) => user.email === 'alice@example.com');
+    assert.equal(aliceMember.status, 'pending_approval');
+    assert.equal(aliceMember.name, '김가입');
+    assert.equal(aliceMember.phone, '010-1234-5678');
+    assert.equal(aliceMember.affiliation, '시험대학교 한의과대학');
+    assert.equal(JSON.stringify(members.data).includes('scrypt$'), false, '회원 목록에 비밀번호 해시가 나가면 안 된다');
+
+    assert.equal((await admin('POST', `/admin/users/${aliceMember.id}/approve`)).status, 200);
+    assert.ok(sentMails.some((mail) => mail.to === 'alice@example.com' && mail.subject.includes('승인')));
+
+    // ---------------------------------------------------------------- 로그인
+    const aliceLogin = await alice('POST', '/auth/login', { email: 'ALICE@example.com', password: 'alice-password-1' });
+    assert.equal(aliceLogin.status, 200);
+    assert.equal((await alice('GET', '/auth/me')).data.user.email, 'alice@example.com');
+    // 회원은 관리자 API 를 못 쓴다
+    assert.equal((await alice('GET', '/admin/users')).status, 403);
+
+    // 두 번째 회원
+    assert.equal((await bob('POST', '/auth/signup', signup({ email: 'bob@example.com', name: '박둘째', password: 'bob-password-1' }))).status, 200);
+    assert.equal((await bob('POST', '/auth/verify-email', { email: 'bob@example.com', code: lastCodeFor('bob@example.com') })).status, 200);
+    const bobId = (await UserModel.findOne({ email: 'bob@example.com' }).lean().exec() as any).id;
+    assert.equal((await admin('POST', `/admin/users/${bobId}/approve`)).status, 200);
+    assert.equal((await bob('POST', '/auth/login', { email: 'bob@example.com', password: 'bob-password-1' })).status, 200);
+
+    // ---------------------------------------------------------------- 사례 주인 구분
+    const visits = [{ type: '초진', date: '2026-11-02', soapText: 'S: 요통 3일. O: 압통(+). A: 요통. P: 침치료.' }];
+    // 로그인 없이는 일반 사례를 만들 수 없다
+    const anonymousCreate = await anonymous('POST', '/cases', { visits, mode: 'write', title: '익명' });
+    assert.equal(anonymousCreate.status, 401);
+    assert.equal(anonymousCreate.data.code, 'AUTH_REQUIRED');
+
+    const created = await alice('POST', '/cases', { visits, mode: 'write', title: '앨리스의 사례' });
+    assert.equal(created.status, 200);
+    const caseId = created.data.caseId;
+    const caseDoc: any = await CaseModel.findOne({ id: caseId }).lean().exec();
+    assert.equal(caseDoc.ownerId, aliceMember.id);
+
+    assert.equal((await alice('GET', `/cases/${caseId}`)).status, 200);
+    assert.equal((await anonymous('GET', `/cases/${caseId}`)).status, 401);
+    assert.equal((await bob('GET', `/cases/${caseId}`)).status, 403);
+    assert.equal((await bob('GET', `/cases/${caseId}/sections`)).status, 403);
+    assert.equal((await bob('PATCH', `/cases/${caseId}/title`, { title: '바꿈' })).status, 403);
+    assert.equal((await bob('DELETE', `/cases/${caseId}`)).status, 403);
+
+    // 관리자는 볼 수만 있다
+    assert.equal((await admin('GET', `/cases/${caseId}`)).status, 200);
+    assert.equal((await admin('PATCH', `/cases/${caseId}/title`, { title: '관리자가 바꿈' })).status, 403);
+    assert.equal((await admin('DELETE', `/cases/${caseId}`)).status, 403);
+    assert.equal(((await CaseModel.findOne({ id: caseId }).lean().exec()) as any).title, '앨리스의 사례');
+    // 주인은 바꿀 수 있다
+    assert.equal((await alice('PATCH', `/cases/${caseId}/title`, { title: '앨리스가 바꿈' })).status, 200);
+
+    // 목록: 내 것만
+    const aliceList = await alice('GET', '/cases?scope=mine');
+    assert.deepEqual(aliceList.data.cases.map((item: any) => item.id), [caseId]);
+    assert.equal((await bob('GET', '/cases?scope=mine')).data.cases.length, 0);
+    assert.equal((await anonymous('GET', '/cases?scope=mine')).status, 401);
+    // 실험 화면이 쓰는 목록(로그인 없음)에는 회원 사례가 나오지 않는다
+    const openList = await anonymous('GET', '/cases');
+    assert.equal(openList.status, 200);
+    assert.equal(openList.data.cases.some((item: any) => item.id === caseId), false);
+    assert.equal((await bob('GET', '/cases')).data.cases.some((item: any) => item.id === caseId), false);
+
+    // 실험번호 조회로도 회원 사례는 열리지 않는다
+    const code = caseDoc.experiment_code;
+    assert.equal((await anonymous('GET', `/research/cases/by-experiment-code/${code}`)).status, 404);
+    assert.equal((await bob('GET', `/research/cases/by-experiment-code/${code}`)).status, 404);
+    assert.equal((await admin('GET', `/research/cases/by-experiment-code/${code}`)).status, 200);
+
+    // ---------------------------------------------------------------- 실험 사례는 전과 같다(로그인 없음, 주인 없음)
+    const studyCreated = await anonymous('POST', '/cases', {
+      visits,
+      mode: 'scaffold',
+      title: '실험 사례',
+      experimentCode: 'AUTHTEST-01',
+      metadata: { sessionId: 'session_authtest_01', participantCode: 'AUTHTEST-01', experimentCode: 'AUTHTEST-01' }
+    });
+    assert.equal(studyCreated.status, 200);
+    const studyCaseId = studyCreated.data.caseId;
+    assert.equal(((await CaseModel.findOne({ id: studyCaseId }).lean().exec()) as any).ownerId ?? null, null);
+    assert.equal((await anonymous('GET', `/cases/${studyCaseId}`)).status, 200);
+    assert.equal((await anonymous('PATCH', `/cases/${studyCaseId}/title`, { title: '실험 사례 2' })).status, 200);
+    assert.equal((await anonymous('GET', '/cases?mode=scaffold')).data.cases.some((item: any) => item.id === studyCaseId), true);
+    assert.equal((await anonymous('GET', '/research/cases/by-experiment-code/AUTHTEST-01')).status, 200);
+    // 로그인한 회원이 실험 화면에서 만들어도 주인이 붙지 않는다
+    const studyByMember = await alice('POST', '/cases', {
+      visits,
+      mode: 'scaffold',
+      experimentCode: 'AUTHTEST-02',
+      metadata: { sessionId: 'session_authtest_02', participantCode: 'AUTHTEST-02', experimentCode: 'AUTHTEST-02' }
+    });
+    assert.equal(((await CaseModel.findOne({ id: studyByMember.data.caseId }).lean().exec()) as any).ownerId ?? null, null);
+
+    // ---------------------------------------------------------------- 관리자 열람
+    const refreshedMembers = await admin('GET', '/admin/users');
+    assert.equal(refreshedMembers.data.users.find((user: any) => user.id === aliceMember.id).caseCount, 1);
+    const aliceCases = await admin('GET', `/admin/users/${aliceMember.id}/cases`);
+    assert.deepEqual(aliceCases.data.cases.map((item: any) => item.id), [caseId]);
+    assert.equal(aliceCases.data.cases[0].visitCount, 1);
+    assert.equal(aliceCases.data.cases[0].title, '앨리스가 바꿈');
+
+    const detail = await admin('GET', `/admin/cases/${caseId}`);
+    assert.equal(detail.status, 200);
+    assert.equal(detail.data.owner.email, 'alice@example.com');
+    assert.equal(detail.data.visits.length, 1);
+    assert.match(detail.data.visits[0].soapText, /요통 3일/);
+    assert.deepEqual(detail.data.interactions, []);
+    assert.equal((await alice('GET', `/admin/cases/${caseId}`)).status, 403);
+    assert.equal((await anonymous('GET', `/admin/cases/${caseId}/docx`)).status, 401);
+
+    const docx = await fetch(`${baseUrl}/admin/cases/${caseId}/docx`, {
+      headers: { Cookie: (await adminCookie()) }
+    });
+    assert.equal(docx.status, 200);
+    assert.match(docx.headers.get('content-type') || '', /wordprocessingml/);
+    assert.ok((await docx.arrayBuffer()).byteLength > 1000);
+    // 관리자가 받아도 회원의 내보내기 기록에는 남지 않는다
+    assert.equal((((await CaseModel.findOne({ id: caseId }).lean().exec()) as any).exportLogs || []).length, 0);
+
+    async function adminCookie() {
+      // 관리자 요청자의 쿠키를 꺼내 쓰기 위해 한 번 더 로그인한다(같은 계정의 두 번째 세션)
+      const response = await fetch(`${baseUrl}/auth/login`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ email: 'admin@example.com', password: 'admin-password-1' })
+      });
+      return (response.headers.get('set-cookie') || '').split(';')[0];
+    }
+
+    // ---------------------------------------------------------------- 이용 중지
+    assert.equal((await admin('POST', `/admin/users/${bobId}/reject`)).status, 200);
+    assert.equal((await bob('GET', '/auth/me')).data.user, null, '중지되면 열려 있던 세션도 끊긴다');
+    assert.equal((await bob('POST', '/auth/login', { email: 'bob@example.com', password: 'bob-password-1' })).data.code, 'REJECTED');
+    const adminSelf = refreshedMembers.data.users.find((user: any) => user.email === 'admin@example.com');
+    assert.equal((await admin('POST', `/admin/users/${adminSelf.id}/reject`)).status, 400);
+
+    // ---------------------------------------------------------------- 비밀번호 재설정
+    assert.equal((await anonymous('POST', '/auth/password-reset/request', { email: 'nobody@example.com' })).status, 200);
+    assert.equal(sentMails.some((mail) => mail.to === 'nobody@example.com'), false);
+    assert.equal((await anonymous('POST', '/auth/password-reset/request', { email: 'alice@example.com' })).status, 200);
+    const resetCode = lastCodeFor('alice@example.com');
+    assert.equal(
+      (await anonymous('POST', '/auth/password-reset/confirm', { email: 'alice@example.com', code: resetCode, password: 'short' })).status,
+      400
+    );
+    assert.equal(
+      (await anonymous('POST', '/auth/password-reset/confirm', { email: 'alice@example.com', code: resetCode, password: 'alice-password-2' })).status,
+      200
+    );
+    assert.equal((await alice('GET', '/auth/me')).data.user, null, '비밀번호를 바꾸면 기존 세션이 끊긴다');
+    assert.equal((await alice('POST', '/auth/login', { email: 'alice@example.com', password: 'alice-password-1' })).status, 401);
+    assert.equal((await alice('POST', '/auth/login', { email: 'alice@example.com', password: 'alice-password-2' })).status, 200);
+
+    // ---------------------------------------------------------------- 로그아웃
+    assert.equal((await alice('POST', '/auth/logout')).status, 200);
+    assert.equal((await alice('GET', '/auth/me')).data.user, null);
+    assert.equal((await alice('GET', `/cases/${caseId}`)).status, 401);
+
+    console.log('auth flow integration test passed');
+  } finally {
+    __setMailSenderForTests(null);
+    await new Promise<void>((resolve) => server.close(() => resolve()));
+    await mongoose.connection.dropDatabase();
+    await mongoose.disconnect();
+  }
+}
+
+run().catch((error) => {
+  console.error(error);
+  process.exit(1);
+});

@@ -110,6 +110,8 @@ export interface ManuscriptReviewDocument {
   id: string;
   createdAt: string;
   updatedAt: string;
+  /** 올린 회원 */
+  ownerId?: string | null;
   sourceType: ImportedManuscriptSourceType;
   fileName: string;
   parseStatus: ManuscriptReviewStatus;

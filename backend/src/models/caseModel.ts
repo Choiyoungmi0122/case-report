@@ -72,11 +72,18 @@ async function collectionFor(id: string): Promise<CaseCollection | null> {
 }
 
 export class CaseModel {
-  async getAllCases(mode?: 'write' | 'scaffold'): Promise<Case[]> {
-    const filter = mode ? { mode } : {};
+  /**
+   * options.ownerId: 문자열이면 그 회원의 사례만, null 이면 주인 없는 사례(실험 사례·로그인 도입 전 사례)만,
+   * 주지 않으면 전부.
+   */
+  async getAllCases(mode?: 'write' | 'scaffold', options: { ownerId?: string | null } = {}): Promise<Case[]> {
+    const filter: Record<string, unknown> = mode ? { mode } : {};
+    const ownerFilter = options.ownerId === undefined ? {} : { ownerId: options.ownerId };
+    // 실험용 Write 컬렉션에는 주인이 없다. 회원 사례만 찾을 때는 보지 않는다.
+    const includeStudyWrite = mode !== 'scaffold' && typeof options.ownerId !== 'string';
     const [legacyDocs, studyWriteDocs] = await Promise.all([
-      CaseMongoModel.find(filter).exec(),
-      mode === 'scaffold' ? Promise.resolve([]) : StudyWriteCaseModel.find(filter).exec()
+      CaseMongoModel.find({ ...filter, ...ownerFilter }).exec(),
+      includeStudyWrite ? StudyWriteCaseModel.find(filter).exec() : Promise.resolve([])
     ]);
     const docs = [...legacyDocs, ...studyWriteDocs].sort(
       (a: any, b: any) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime()
@@ -88,6 +95,7 @@ export class CaseModel {
       experimentCode: (doc as any).experiment_code,
       createdAt: doc.createdAt.toISOString(),
       mode: ((doc as any).mode || 'write') as 'write' | 'scaffold',
+      ownerId: (doc as any).ownerId || null,
       title: doc.title || undefined,
       studyMetadata: (doc as any).studyMetadata || null,
       versionMetadata: (doc as any).versionMetadata || null,
@@ -211,6 +219,7 @@ export class CaseModel {
       experiment_code: experimentCode,
       createdAt,
       mode,
+      ownerId: (caseData as any).ownerId || null,
       title: caseData.title || null,
       studyMetadata: (caseData as any).studyMetadata || null,
       versionMetadata: (caseData as any).versionMetadata || null,
@@ -257,6 +266,7 @@ export class CaseModel {
       experimentCode: (doc as any).experiment_code,
       createdAt: doc.createdAt.toISOString(),
       mode: ((doc as any).mode || 'write') as 'write' | 'scaffold',
+      ownerId: (doc as any).ownerId || null,
       title: doc.title || undefined,
       studyMetadata: (doc as any).studyMetadata || null,
       versionMetadata: (doc as any).versionMetadata || null,

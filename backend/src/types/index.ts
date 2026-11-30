@@ -162,6 +162,8 @@ export interface Case {
   experimentCode?: string;
   createdAt: string;
   mode?: CaseMode;
+  /** 이 사례를 만든 회원. 실험 사례와 로그인 도입 전 사례에는 없다. */
+  ownerId?: string | null;
   title?: string;
   studyMetadata?: StudyMetadata | null;
   versionMetadata?: VersionMetadata | null;

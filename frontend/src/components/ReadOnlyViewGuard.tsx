@@ -2,9 +2,14 @@ import { useEffect, useState } from 'react';
 import { useLocation, useNavigate } from 'react-router-dom';
 import {
   getReadOnlyViewCaseId,
+  getReadOnlyViewOrigin,
   startReadOnlyView,
   stopReadOnlyView
 } from '../utils/readOnlyView';
+
+function originFromSearch(search: string): 'admin' | 'research' {
+  return new URLSearchParams(search).get('from') === 'admin' ? 'admin' : 'research';
+}
 
 /**
  * 다시 보기 모드의 진입/해제와 화면 잠금을 맡는다.
@@ -20,7 +25,7 @@ export default function ReadOnlyViewGuard() {
   const [activeCaseId, setActiveCaseId] = useState<string | null>(() => {
     const pathCaseId = window.location.pathname.match(/\/cases\/([^/]+)/)?.[1] || null;
     if (pathCaseId && new URLSearchParams(window.location.search).get('readonly') === '1') {
-      startReadOnlyView(pathCaseId);
+      startReadOnlyView(pathCaseId, originFromSearch(window.location.search));
     }
     return getReadOnlyViewCaseId();
   });
@@ -30,7 +35,7 @@ export default function ReadOnlyViewGuard() {
     const requested = new URLSearchParams(location.search).get('readonly') === '1';
 
     if (requested && pathCaseId) {
-      startReadOnlyView(pathCaseId);
+      startReadOnlyView(pathCaseId, originFromSearch(location.search));
     } else if (getReadOnlyViewCaseId() && getReadOnlyViewCaseId() !== pathCaseId) {
       stopReadOnlyView();
     }
@@ -80,6 +85,9 @@ export default function ReadOnlyViewGuard() {
 
   if (!activeCaseId) return null;
 
+  // 관리자가 회원의 사례를 여는 경우: 문구와 돌아갈 곳만 다르다(편집 차단은 같다).
+  const fromAdmin = getReadOnlyViewOrigin() === 'admin';
+
   if (!bannerOpen) {
     return (
       <button
@@ -125,15 +133,24 @@ export default function ReadOnlyViewGuard() {
       }}
     >
       <span>
-        <strong>다시 보기 모드</strong> · 참가자가 보던 화면을 그대로 보여줍니다. 수정하거나 눌러도 이
-        참가자의 기록은 바뀌지 않습니다.
+        {fromAdmin ? (
+          <>
+            <strong>관리자 열람(읽기 전용)</strong> · 회원이 보는 화면을 그대로 보여줍니다. 수정하거나 눌러도 이
+            회원의 기록은 바뀌지 않습니다.
+          </>
+        ) : (
+          <>
+            <strong>다시 보기 모드</strong> · 참가자가 보던 화면을 그대로 보여줍니다. 수정하거나 눌러도 이
+            참가자의 기록은 바뀌지 않습니다.
+          </>
+        )}
       </span>
       <button
         type="button"
         onClick={() => {
           stopReadOnlyView();
           setActiveCaseId(null);
-          navigate('/research/history');
+          navigate(fromAdmin ? '/admin' : '/research/history');
         }}
         style={{
           padding: '6px 12px',
@@ -145,7 +162,7 @@ export default function ReadOnlyViewGuard() {
           fontSize: 14
         }}
       >
-        조회 화면으로 돌아가기
+        {fromAdmin ? '회원 관리로 돌아가기' : '조회 화면으로 돌아가기'}
       </button>
       <button
         type="button"

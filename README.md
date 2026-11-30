@@ -52,6 +52,36 @@ CORS_ORIGIN=https://your-frontend-domain.com
 - `MONGODB_URI`: 필수
 - `CORS_ORIGIN`: 프론트와 백엔드를 서로 다른 도메인으로 분리 배포할 때 권장
 
+회원가입 인증 메일을 보내려면 아래 값을 `backend/.env`에 넣습니다.
+
+```env
+SMTP_HOST=smtp.gmail.com
+SMTP_PORT=587
+SMTP_USER=보내는_메일_주소
+SMTP_PASS=메일_서비스에서_만든_앱_비밀번호
+MAIL_FROM=증례보고 작성 도구 <보내는_메일_주소>
+```
+
+- 이 값이 없으면 인증 코드가 메일로 가지 않습니다. 개발 중(`NODE_ENV`가 `production`이 아닐 때)에는 코드가 서버 콘솔에 찍히고,
+  운영(`NODE_ENV=production`)에서는 가입 화면에 "메일 발송 설정이 없다"는 오류가 납니다.
+- Gmail 은 계정 비밀번호가 아니라 2단계 인증을 켠 뒤 만드는 "앱 비밀번호"를 `SMTP_PASS`에 넣습니다.
+
+## 회원가입·로그인 (2026-11-30)
+
+- 가입: 이름, 전화번호, 소속(대학), 이메일, 비밀번호 → 이메일로 온 6자리 코드 입력 → **관리자 승인** → 로그인.
+- 일반 Write·일반 Scaffold·원고 리뷰는 로그인한 회원만 씁니다. 회원이 만든 사례는 그 회원과 관리자만 엽니다.
+- 관리자는 `/admin`에서 가입을 승인·거절하고, 회원별 사례의 방문 기록·질의응답·Word 를 봅니다. 볼 수만 있고 고치지는 못합니다.
+- **실험 화면(`/study/*`, 실험번호 조회)은 전처럼 로그인 없이 열립니다.** 실험번호로 만든 사례와 로그인 도입 전에 만든 사례에는 주인이 없습니다.
+- 관리자 계정 만들기(비밀번호는 실행한 터미널에서 직접 입력):
+
+```powershell
+cd backend
+npm run admin:create -- --email 관리자_이메일 --name 이름
+```
+
+- 코드 위치: `backend/src/auth/`(회원·세션·메일·사례 접근 관문), `backend/src/routes/auth.ts`, `backend/src/routes/admin.ts`,
+  `frontend/src/auth/AuthContext.tsx`, `frontend/src/pages/LoginPage.tsx`·`SignupPage.tsx`·`AdminPage.tsx`. 테스트: `npm run test:auth`.
+
 프론트엔드는 기본적으로 같은 도메인의 `/api`를 사용합니다. 별도 API 주소를 쓰고 싶다면 프론트 빌드 시 아래 값을 설정할 수 있습니다.
 
 ```env
@@ -141,6 +171,7 @@ npm run start
 - `OPENAI_API_KEY`
 - `PORT`
 - `CORS_ORIGIN` (프론트/백엔드 분리 배포 시)
+- `SMTP_HOST`, `SMTP_PORT`, `SMTP_USER`, `SMTP_PASS`, `MAIL_FROM` (회원가입 인증 메일)
 
 ### Render 배포 순서
 

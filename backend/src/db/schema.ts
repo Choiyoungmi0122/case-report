@@ -22,6 +22,9 @@ const CaseSchema = new mongoose.Schema(
       default: 'write',
       required: true
     },
+    // 이 사례를 만든 회원(auth/models.ts 의 users.id). 로그인 도입(2026-11-30) 전에 만든 사례와
+    // 실험번호로 만든 실험 사례에는 없다. 있는 사례는 주인과 관리자만 연다(auth/caseAccess.ts).
+    ownerId: { type: String, default: null },
     title: { type: String, default: null },
     studyMetadata: { type: Object, default: null },
     versionMetadata: { type: Object, default: null },
@@ -90,6 +93,8 @@ const ManuscriptReviewSchema = new mongoose.Schema(
     id: { type: String, required: true, unique: true },
     createdAt: { type: Date, required: true, default: Date.now },
     updatedAt: { type: Date, required: true, default: Date.now },
+    // 올린 회원. 주인과 관리자만 연다. 로그인 도입 전에 올린 것에는 없다(관리자만 열 수 있다).
+    ownerId: { type: String, default: null },
     sourceType: { type: String, required: true },
     fileName: { type: String, required: true },
     parseStatus: { type: String, required: true },

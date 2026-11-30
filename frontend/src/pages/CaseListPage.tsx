@@ -1,6 +1,7 @@
 import { useState, useEffect } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { caseApi, Case } from '../services/api';
+import AccountBar from '../components/AccountBar';
 import './CaseListPage.css';
 
 function CaseListPage() {
@@ -17,7 +18,8 @@ function CaseListPage() {
     try {
       setLoading(true);
       setError(null);
-      const data = await caseApi.getAllCases();
+      // 로그인한 회원 자신의 사례만
+      const data = await caseApi.getAllCases(undefined, 'mine');
       setCases(data.cases);
     } catch (err: any) {
       setError(err.message || '케이스를 불러오는 중 오류가 발생했습니다.');
@@ -37,8 +39,8 @@ function CaseListPage() {
     });
   };
 
-  const handleCaseClick = (caseId: string) => {
-    navigate(`/cases/${caseId}`);
+  const handleCaseClick = (case_: Case) => {
+    navigate(case_.mode === 'scaffold' ? `/scaffold/cases/${case_.id}` : `/cases/${case_.id}`);
   };
 
   if (loading) {
@@ -54,8 +56,9 @@ function CaseListPage() {
   return (
     <div className="case-list-page">
       <div className="container">
+        <AccountBar />
         <div className="header">
-          <h1>저장된 케이스</h1>
+          <h1>내 사례</h1>
           <button onClick={() => navigate('/')} className="btn-back">
             ← 첫 페이지로
           </button>
@@ -65,9 +68,9 @@ function CaseListPage() {
 
         {cases.length === 0 ? (
           <div className="empty-state">
-            <p>저장된 케이스가 없습니다.</p>
-            <button onClick={() => navigate('/input')} className="btn-primary">
-              새 EMR 입력하기
+            <p>아직 만든 사례가 없습니다.</p>
+            <button onClick={() => navigate('/write')} className="btn-primary">
+              Write 시작
             </button>
           </div>
         ) : (
@@ -76,26 +79,24 @@ function CaseListPage() {
               <div
                 key={case_.id}
                 className="case-card"
-                onClick={() => handleCaseClick(case_.id)}
+                onClick={() => handleCaseClick(case_)}
               >
                 <div className="case-header">
                   <h3>{case_.title || '제목 없음'}</h3>
                   <span className="case-date">{formatDate(case_.createdAt)}</span>
                 </div>
                 <div className="case-info">
-                  {(case_.experiment_code || case_.experimentCode) ? (
-                    <span className="info-item">
-                      실험번호: {case_.experiment_code || case_.experimentCode}
-                    </span>
-                  ) : null}
+                  <span className="info-item">{case_.mode === 'scaffold' ? 'Scaffold' : 'Write'}</span>
                   <span className="info-item">
                     방문 횟수: {case_.visits.length}회
                   </span>
-                  {case_.sectionStatusMap && (
-                    <span className="info-item">
-                      섹션 수: {Object.keys(case_.sectionStatusMap).length}개
-                    </span>
-                  )}
+                  <span className="info-item">
+                    {(case_ as any).finalDraft
+                      ? '최종 원고 있음'
+                      : (case_ as any).sectionStates?.length || (case_ as any).sectionDrafts?.length
+                        ? '분석됨'
+                        : '분석 전'}
+                  </span>
                 </div>
               </div>
             ))}

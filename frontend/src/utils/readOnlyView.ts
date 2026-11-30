@@ -6,6 +6,8 @@
  * 탭 단위(sessionStorage)로 기억하고, API 계층이 그 케이스에 대한 변경 요청을 막는다.
  */
 const STORAGE_KEY = 'care.readOnlyViewCaseId';
+// 어디서 열었는지. 'admin' 이면 관리자가 회원의 사례를 여는 것이다(문구와 돌아갈 곳이 다르다).
+const ORIGIN_KEY = 'care.readOnlyViewOrigin';
 export const READ_ONLY_VIEW_HEADER = 'X-Read-Only-View';
 export const READ_ONLY_VIEW_MESSAGE = '다시 보기 모드에서는 내용이 저장되지 않습니다.';
 
@@ -21,9 +23,18 @@ export function getReadOnlyViewCaseId(): string | null {
   return readStorage() || null;
 }
 
-export function startReadOnlyView(caseId: string) {
+export function getReadOnlyViewOrigin(): 'admin' | 'research' {
+  try {
+    return window.sessionStorage.getItem(ORIGIN_KEY) === 'admin' ? 'admin' : 'research';
+  } catch {
+    return 'research';
+  }
+}
+
+export function startReadOnlyView(caseId: string, origin: 'admin' | 'research' = 'research') {
   try {
     window.sessionStorage.setItem(STORAGE_KEY, caseId);
+    window.sessionStorage.setItem(ORIGIN_KEY, origin);
   } catch {
     // sessionStorage를 쓸 수 없으면 다시 보기 모드를 켤 수 없다. 서버 쪽 차단은
     // 헤더가 있어야 동작하므로, 이 경우 화면을 열지 않도록 호출부에서 확인한다.
@@ -33,6 +44,7 @@ export function startReadOnlyView(caseId: string) {
 export function stopReadOnlyView() {
   try {
     window.sessionStorage.removeItem(STORAGE_KEY);
+    window.sessionStorage.removeItem(ORIGIN_KEY);
   } catch {
     // ignore
   }

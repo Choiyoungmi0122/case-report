@@ -1,6 +1,7 @@
 import express, { Request, Response } from 'express';
 import { buildResearchExportPayload } from '../export/researchExport';
 import { CaseModel } from '../models/caseModel';
+import { getAuthUser } from '../auth/session';
 import { CareSection } from '../types';
 
 const router = express.Router();
@@ -53,6 +54,14 @@ router.get('/cases/by-experiment-code/:experimentCode', async (req: Request, res
     const caseData = cases.find((item) => String(item.experiment_code || '').toUpperCase() === experimentCode);
     if (!caseData) {
       return res.status(404).json({ error: 'Case not found', experimentCode });
+    }
+    // 회원의 사례(주인 있음)는 실험번호 조회로 열리지 않는다. 주인과 관리자만.
+    const ownerId = (caseData as any).ownerId;
+    if (ownerId) {
+      const authUser = getAuthUser(req);
+      if (!authUser || (authUser.role !== 'admin' && authUser.id !== ownerId)) {
+        return res.status(404).json({ error: 'Case not found', experimentCode });
+      }
     }
 
     const researchState = (caseData as any).researchState || {

@@ -1,0 +1,59 @@
+.account-bar {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 4px;
+  min-height: 36px;
+  margin-bottom: 12px;
+  font-size: 14px;
+  flex-wrap: wrap;
+}
+
+.account-bar-name {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  margin-right: 8px;
+  color: var(--text);
+  font-weight: 600;
+}
+
+.account-bar-badge {
+  padding: 2px 8px;
+  border-radius: 999px;
+  background: var(--accent-soft);
+  border: 1px solid var(--accent-border);
+  color: var(--accent);
+  font-size: 12px;
+  font-weight: 600;
+}
+
+.account-bar-link,
+.account-bar-primary {
+  border-radius: 6px;
+  padding: 7px 12px;
+  font-size: 14px;
+  cursor: pointer;
+}
+
+.account-bar-link {
+  border: none;
+  background: transparent;
+  color: var(--text-secondary);
+}
+
+.account-bar-link:hover {
+  background: var(--border);
+  color: var(--text);
+}
+
+.account-bar-primary {
+  border: 1px solid var(--accent);
+  background: var(--accent);
+  color: #fff;
+  font-weight: 600;
+}
+
+.account-bar-primary:hover {
+  background: var(--accent-hover);
+}

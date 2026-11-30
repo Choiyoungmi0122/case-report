@@ -1,0 +1,212 @@
+import express, { Request, Response } from 'express';
+import { buildApprovedMail, sendMail } from '../auth/mailer';
+import { UserModel } from '../auth/models';
+import { endAllSessionsOf, getAuthUser, requireAdmin } from '../auth/session';
+import { CaseModel as CaseMongoModel } from '../db/schema';
+import { deidentifyOutboundField } from '../deid/outbound';
+import { exportCaseToDocx } from '../export/docxExporter';
+import { ExportLayout, ExportMode } from '../export/types';
+import { CaseModel } from '../models/caseModel';
+import { buildContentDispositionHeader } from '../utils/unicode';
+
+/**
+ * 관리자 화면용 API (2026-11-30). 전부 관리자만 부를 수 있다.
+ *
+ *  - 회원 목록, 가입 승인·거절
+ *  - 회원별 사례 목록
+ *  - 사례 열람: 방문 기록, 질의응답(섹션별·공통), Word
+ *
+ * 열람은 읽기만 한다. Word 를 받아도 회원의 내보내기 기록(exportLogs)에 남기지 않는다.
+ */
+const router = express.Router();
+const caseModel = new CaseModel();
+
+router.use(requireAdmin);
+
+function toMember(user: any, caseCount: number) {
+  return {
+    id: user.id,
+    email: user.email,
+    name: user.name,
+    phone: user.phone,
+    affiliation: user.affiliation,
+    status: user.status,
+    role: user.role === 'admin' ? 'admin' : 'user',
+    createdAt: user.createdAt ? new Date(user.createdAt).toISOString() : null,
+    emailVerifiedAt: user.emailVerifiedAt ? new Date(user.emailVerifiedAt).toISOString() : null,
+    approvedAt: user.approvedAt ? new Date(user.approvedAt).toISOString() : null,
+    lastLoginAt: user.lastLoginAt ? new Date(user.lastLoginAt).toISOString() : null,
+    caseCount
+  };
+}
+
+function toCaseSummary(doc: any) {
+  return {
+    id: doc.id,
+    title: doc.title || null,
+    mode: doc.mode || 'write',
+    createdAt: doc.createdAt ? new Date(doc.createdAt).toISOString() : null,
+    visitCount: Array.isArray(doc.visits) ? doc.visits.length : 0,
+    processed: Boolean((doc.sectionStates || []).length || (doc.sectionDrafts || []).length),
+    hasFinalDraft: Boolean(doc.finalDraft)
+  };
+}
+
+const CASE_SUMMARY_FIELDS = {
+  id: 1,
+  title: 1,
+  mode: 1,
+  createdAt: 1,
+  ownerId: 1,
+  'visits.date': 1,
+  'sectionStates.sectionId': 1,
+  'sectionDrafts.sectionId': 1,
+  'finalDraft.generatedAt': 1
+};
+
+router.get('/users', async (_req: Request, res: Response) => {
+  try {
+    const [users, counts] = await Promise.all([
+      UserModel.find({}).sort({ createdAt: -1 }).lean().exec(),
+      CaseMongoModel.aggregate([
+        { $match: { ownerId: { $type: 'string' } } },
+        { $group: { _id: '$ownerId', count: { $sum: 1 } } }
+      ]).exec()
+    ]);
+    const countByOwner = new Map<string, number>(counts.map((row: any) => [String(row._id), Number(row.count)]));
+    res.json({ users: users.map((user: any) => toMember(user, countByOwner.get(user.id) || 0)) });
+  } catch (error: any) {
+    console.error('Error listing users:', error);
+    res.status(500).json({ error: error.message });
+  }
+});
+
+router.post('/users/:userId/approve', async (req: Request, res: Response) => {
+  try {
+    const user: any = await UserModel.findOne({ id: req.params.userId }).lean().exec();
+    if (!user) return res.status(404).json({ error: '회원을 찾지 못했습니다.' });
+    if (user.status === 'pending_email') {
+      return res.status(400).json({ error: '아직 이메일 인증을 마치지 않은 가입입니다.' });
+    }
+    const wasApproved = user.status === 'approved';
+    await UserModel.updateOne(
+      { id: user.id },
+      { $set: { status: 'approved', approvedAt: new Date(), approvedBy: getAuthUser(req)?.id || null, rejectedAt: null } }
+    ).exec();
+    if (!wasApproved) {
+      // 알림이 실패해도 승인은 된 것이다.
+      sendMail({ to: user.email, ...buildApprovedMail(user.name) }).catch((error) =>
+        console.warn('[admin] 승인 알림 메일 실패:', (error as Error).message)
+      );
+    }
+    res.json({ success: true, status: 'approved' });
+  } catch (error: any) {
+    console.error('Error approving user:', error);
+    res.status(500).json({ error: error.message });
+  }
+});
+
+// 거절(가입 대기 중) 또는 이용 중지(승인된 회원). 사례는 지우지 않는다.
+router.post('/users/:userId/reject', async (req: Request, res: Response) => {
+  try {
+    const user: any = await UserModel.findOne({ id: req.params.userId }).lean().exec();
+    if (!user) return res.status(404).json({ error: '회원을 찾지 못했습니다.' });
+    if (user.id === getAuthUser(req)?.id) {
+      return res.status(400).json({ error: '자기 계정은 중지할 수 없습니다.' });
+    }
+    if (user.role === 'admin') {
+      return res.status(400).json({ error: '관리자 계정은 여기서 중지할 수 없습니다.' });
+    }
+    await UserModel.updateOne({ id: user.id }, { $set: { status: 'rejected', rejectedAt: new Date() } }).exec();
+    await endAllSessionsOf(user.id);
+    res.json({ success: true, status: 'rejected' });
+  } catch (error: any) {
+    console.error('Error rejecting user:', error);
+    res.status(500).json({ error: error.message });
+  }
+});
+
+router.get('/users/:userId/cases', async (req: Request, res: Response) => {
+  try {
+    const docs = await CaseMongoModel.find({ ownerId: req.params.userId }, CASE_SUMMARY_FIELDS)
+      .sort({ createdAt: -1 })
+      .lean()
+      .exec();
+    res.json({ cases: docs.map(toCaseSummary) });
+  } catch (error: any) {
+    console.error('Error listing user cases:', error);
+    res.status(500).json({ error: error.message });
+  }
+});
+
+router.get('/cases/:caseId', async (req: Request, res: Response) => {
+  try {
+    const caseData: any = await caseModel.getCase(req.params.caseId);
+    if (!caseData) return res.status(404).json({ error: '사례를 찾지 못했습니다.' });
+
+    const owner: any = caseData.ownerId
+      ? await UserModel.findOne({ id: caseData.ownerId }, { id: 1, name: 1, email: 1, affiliation: 1 }).lean().exec()
+      : null;
+    const interactions = await caseModel.getAllInteractions(caseData.id);
+
+    res.json({
+      case: {
+        ...toCaseSummary(caseData),
+        experimentCode: caseData.experiment_code || null
+      },
+      owner: owner ? { id: owner.id, name: owner.name, email: owner.email, affiliation: owner.affiliation } : null,
+      visits: (caseData.visits || []).map((visit: any, index: number) => ({
+        index: index + 1,
+        type: visit?.type || (index === 0 ? '초진' : '재진'),
+        date: visit?.date || '',
+        soapText: visit?.soapText || ''
+      })),
+      // 질의응답: 섹션 id 별(공통 질문은 __COMMON__)로, 묻고 답한 순서대로
+      interactions: interactions
+        .filter((item) => (item.qnaHistory || []).length > 0)
+        .map((item) => ({
+          sectionId: item.sectionId,
+          qnaHistory: (item.qnaHistory || []).map((pair: any) => ({
+            question: String(pair?.question || ''),
+            answer: String(pair?.answer || ''),
+            timestamp: pair?.timestamp || null
+          }))
+        }))
+    });
+  } catch (error: any) {
+    console.error('Error getting case for admin:', error);
+    res.status(500).json({ error: error.message });
+  }
+});
+
+router.get('/cases/:caseId/docx', async (req: Request, res: Response) => {
+  try {
+    const caseData: any = await caseModel.getCase(req.params.caseId);
+    if (!caseData) return res.status(404).json({ error: '사례를 찾지 못했습니다.' });
+
+    const requested = String(req.query.mode || '');
+    const mode: ExportMode =
+      caseData.mode === 'scaffold'
+        ? 'scaffold_review'
+        : requested === 'current_section_drafts' || !caseData.finalDraft
+          ? 'current_section_drafts'
+          : 'final_manuscript_with_checklist';
+    const layout: ExportLayout = 'one_paragraph';
+
+    // 제목은 회원이 직접 적은 글이라 가려지지 않은 채 저장된다. 내보낼 때와 같은 방식으로 가린다.
+    const { buffer, fileName } = await exportCaseToDocx(
+      { ...caseData, title: await deidentifyOutboundField(caseData.title) },
+      mode,
+      layout
+    );
+
+    res.setHeader('Content-Type', 'application/vnd.openxmlformats-officedocument.wordprocessingml.document');
+    res.setHeader('Content-Disposition', buildContentDispositionHeader(fileName));
+    res.send(buffer);
+  } catch (error: any) {
+    console.error('Error exporting case for admin:', error);
+    res.status(500).json({ error: error.message || 'Word 파일을 만들지 못했습니다.' });
+  }
+});
+
+export default router;

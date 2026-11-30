@@ -10,10 +10,21 @@ const apiBaseURL = import.meta.env.VITE_API_BASE_URL || '/api';
 
 const api = axios.create({
   baseURL: apiBaseURL,
+  // 로그인 쿠키. 같은 출처(기본)에서는 브라우저가 알아서 붙인다. API 를 다른 출처에 둘 때만 필요하다.
+  withCredentials: Boolean(import.meta.env.VITE_API_BASE_URL),
   headers: {
     'Content-Type': 'application/json'
   }
 });
+
+const AUTH_PAGE_PATHS = ['/login', '/signup', '/reset-password'];
+
+/** 로그인이 필요한 요청이 거절되면 로그인 화면으로 보낸다. 로그인 뒤에는 보던 화면으로 돌아온다. */
+function redirectToLogin() {
+  const { pathname, search } = window.location;
+  if (AUTH_PAGE_PATHS.some((path) => pathname.startsWith(path))) return;
+  window.location.assign(`/login?next=${encodeURIComponent(pathname + search)}`);
+}
 
 // 연구자용 다시 보기 모드: 대상 케이스에 대한 요청에는 표시 헤더를 붙여 서버가 변경을
 // 거부하게 하고, 변경 요청은 아예 보내지 않는다. 행동 로그·타이머 같은 기록성 요청은
@@ -45,6 +56,13 @@ api.interceptors.response.use(
   (response) => response,
   (error) => {
     const serverMessage = (error?.response?.data as { error?: string } | undefined)?.error;
+    const serverCode = (error?.response?.data as { code?: string } | undefined)?.code;
+    if (error?.response?.status === 401 && serverCode === 'AUTH_REQUIRED') {
+      redirectToLogin();
+    }
+    if (serverCode) {
+      error.code = serverCode;
+    }
     if (serverMessage) {
       error.message = serverMessage;
     } else if (error?.message === READ_ONLY_VIEW_MESSAGE) {
@@ -1424,9 +1442,13 @@ export const caseApi = {
     return response.data;
   },
 
-  getAllCases: async (mode?: CaseMode) => {
+  /**
+   * scope 'mine': 로그인한 회원 자신의 사례(로그인 필요).
+   * 주지 않으면 실험 화면용 목록(주인 없는 사례, 로그인 없이)이다.
+   */
+  getAllCases: async (mode?: CaseMode, scope?: 'mine') => {
     const response = await api.get<{ cases: Case[] }>('/cases', {
-      params: mode ? { mode } : undefined
+      params: { ...(mode ? { mode } : {}), ...(scope ? { scope } : {}) }
     });
     return response.data;
   },
@@ -2128,5 +2150,132 @@ export const manuscriptReviewApi = {
       review: ManuscriptReviewDocument;
     }>(`/manuscript-review/${reviewId}/sections/${candidateId}/reject`);
     return response.data;
+  }
+};
+
+// ---------------------------------------------------------------- 회원·로그인 (2026-11-30)
+
+export interface AuthUser {
+  id: string;
+  email: string;
+  name: string;
+  phone: string;
+  affiliation: string;
+  role: 'user' | 'admin';
+  status: string;
+}
+
+export interface SignupRequest {
+  name: string;
+  phone: string;
+  affiliation: string;
+  email: string;
+  password: string;
+  consent: boolean;
+}
+
+export const authApi = {
+  me: async () => {
+    const response = await api.get<{ user: AuthUser | null }>('/auth/me');
+    return response.data.user;
+  },
+  signup: async (data: SignupRequest) => {
+    const response = await api.post<{ email: string; codeMinutes: number; waitSeconds: number }>('/auth/signup', data);
+    return response.data;
+  },
+  resendCode: async (email: string) => {
+    const response = await api.post<{ email: string; codeMinutes: number }>('/auth/resend-code', { email });
+    return response.data;
+  },
+  verifyEmail: async (email: string, code: string) => {
+    const response = await api.post<{ status: string }>('/auth/verify-email', { email, code });
+    return response.data;
+  },
+  login: async (email: string, password: string) => {
+    const response = await api.post<{ user: AuthUser }>('/auth/login', { email, password });
+    return response.data.user;
+  },
+  logout: async () => {
+    await api.post('/auth/logout');
+  },
+  requestPasswordReset: async (email: string) => {
+    const response = await api.post<{ email: string; codeMinutes: number }>('/auth/password-reset/request', { email });
+    return response.data;
+  },
+  confirmPasswordReset: async (email: string, code: string, password: string) => {
+    await api.post('/auth/password-reset/confirm', { email, code, password });
+  }
+};
+
+export type MemberStatus = 'pending_email' | 'pending_approval' | 'approved' | 'rejected';
+
+export interface AdminMember {
+  id: string;
+  email: string;
+  name: string;
+  phone: string;
+  affiliation: string;
+  status: MemberStatus;
+  role: 'user' | 'admin';
+  createdAt: string | null;
+  emailVerifiedAt: string | null;
+  approvedAt: string | null;
+  lastLoginAt: string | null;
+  caseCount: number;
+}
+
+export interface AdminCaseSummary {
+  id: string;
+  title: string | null;
+  mode: CaseMode;
+  createdAt: string | null;
+  visitCount: number;
+  processed: boolean;
+  hasFinalDraft: boolean;
+  experimentCode?: string | null;
+}
+
+export interface AdminCaseDetail {
+  case: AdminCaseSummary;
+  owner: { id: string; name: string; email: string; affiliation: string } | null;
+  visits: Array<{ index: number; type: string; date: string; soapText: string }>;
+  interactions: Array<{
+    sectionId: string;
+    qnaHistory: Array<{ question: string; answer: string; timestamp: string | null }>;
+  }>;
+}
+
+export const adminApi = {
+  listMembers: async () => {
+    const response = await api.get<{ users: AdminMember[] }>('/admin/users');
+    return response.data.users;
+  },
+  approveMember: async (userId: string) => {
+    await api.post(`/admin/users/${userId}/approve`);
+  },
+  rejectMember: async (userId: string) => {
+    await api.post(`/admin/users/${userId}/reject`);
+  },
+  listMemberCases: async (userId: string) => {
+    const response = await api.get<{ cases: AdminCaseSummary[] }>(`/admin/users/${userId}/cases`);
+    return response.data.cases;
+  },
+  getCase: async (caseId: string) => {
+    const response = await api.get<AdminCaseDetail>(`/admin/cases/${caseId}`);
+    return response.data;
+  },
+  /** Word 파일. mode 를 주지 않으면 최종 원고가 있을 때 최종 원고(+CARE 체크리스트), 없으면 현재 초안. */
+  downloadCaseDocx: async (caseId: string, mode?: 'current_section_drafts') => {
+    const response = await api.get(`/admin/cases/${caseId}/docx`, {
+      params: mode ? { mode } : undefined,
+      responseType: 'blob'
+    });
+    const disposition = String(response.headers['content-disposition'] || '');
+    const encoded = disposition.match(/filename\*=UTF-8''([^;]+)/i)?.[1];
+    const plain = disposition.match(/filename="?([^";]+)"?/i)?.[1];
+    return {
+      blob: response.data as Blob,
+      fileName: encoded ? decodeURIComponent(encoded) : plain || `case_${caseId}.docx`
+    };
   }
 };

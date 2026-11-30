@@ -1,5 +1,6 @@
 import type { CSSProperties } from 'react';
 import { useNavigate } from 'react-router-dom';
+import AccountBar from '../components/AccountBar';
 
 const cardStyle: CSSProperties = {
   border: '1px solid #e2e5ea',
@@ -54,10 +55,12 @@ export default function ModeSelectPage() {
       }}
     >
       <div style={{ maxWidth: 960, margin: '0 auto' }}>
+        <AccountBar />
         <div style={{ marginBottom: 24 }}>
           <h1 style={{ fontSize: 26, marginBottom: 8, color: '#1f2733' }}>증례보고 작성 도구</h1>
           <p style={{ fontSize: 15, lineHeight: 1.7, color: '#4b5563', maxWidth: 760 }}>
             사용할 작업 방식을 선택해 주세요. Scaffold는 교육과 자기 점검 중심, Write는 AI 작성 지원 중심으로 진행됩니다.
+            일반 Scaffold와 Write는 로그인한 회원만 쓸 수 있습니다.
           </p>
         </div>
 
