@@ -25,11 +25,12 @@ async function run() {
   process.env.LLM_USAGE_LOG_DISABLED = '1';
 
   const [
-    { CaseModel, WriteActivityModel, initDatabase },
+    { CaseModel, WriteActivityModel, ManuscriptReviewModel, ManuscriptReviewLogModel, initDatabase },
     { default: casesRouter },
     { default: researchRouter },
     { default: studyWriteRouter },
     { default: writeFlowRouter },
+    { default: manuscriptReviewRouter },
     { promptSetForCase },
     { default: authRouter },
     { default: adminRouter },
@@ -46,6 +47,7 @@ async function run() {
     import('../../src/routes/research'),
     import('../../src/routes/studyWrite'),
     import('../../src/routes/writeFlow'),
+    import('../../src/routes/manuscriptReview'),
     import('../../src/llm/promptSets'),
     import('../../src/routes/auth'),
     import('../../src/routes/admin'),
@@ -98,6 +100,7 @@ async function run() {
   app.use('/api/research', researchRouter);
   app.use('/api/study-write', studyWriteRouter);
   app.use('/api/write-flow', writeFlowRouter);
+  app.use('/api/manuscript-review', manuscriptReviewRouter);
   const server = app.listen(0, '127.0.0.1');
   await new Promise<void>((resolve) => server.once('listening', () => resolve()));
   const baseUrl = `http://127.0.0.1:${(server.address() as AddressInfo).port}/api`;
@@ -447,6 +450,81 @@ async function run() {
     // 아래의 관리자 열람 확인은 질의응답 흐름을 쓰지 않은 사례(그 전의 일반 Write)를 기준으로 한다.
     await CaseModel.updateOne({ id: caseId }, { $set: { writeFlow: null } }).exec();
     assert.equal((await admin('GET', `/admin/cases/${caseId}`)).data.flow, null);
+
+    // ---------------------------------------------------------------- 원고 리뷰: 섹션을 바꾸면 변경 이력이 남는다
+    // 올리기와 평가는 LLM 을 부르므로 여기서는 리뷰 문서를 직접 넣고, 섹션 바꾸기(평가 없이)만 확인한다.
+    await ManuscriptReviewModel.create({
+      id: 'mreview_authtest',
+      ownerId: aliceMember.id,
+      sourceType: 'imported_manuscript',
+      fileName: 'authtest.docx',
+      parseStatus: 'REVIEWED',
+      rawText: 'A 52-year-old man. He received acupuncture.',
+      blocks: [{ blockId: 'block_1', blockType: 'paragraph', text: 'A 52-year-old man. He received acupuncture.', order: 0 }],
+      sectionCandidates: [
+        {
+          candidateId: 'cand_1',
+          blockIds: ['block_1'],
+          detectedText: 'A 52-year-old man.',
+          matchedSection: 'PATIENT_INFORMATION',
+          confirmedSection: 'PATIENT_INFORMATION',
+          confidence: 0.9,
+          matchBasis: 'semantic',
+          needsUserConfirmation: false,
+          candidateSections: ['PATIENT_INFORMATION'],
+          status: 'CONFIRMED',
+          order: 0
+        },
+        {
+          candidateId: 'cand_2',
+          blockIds: ['block_1'],
+          detectedText: 'He received acupuncture.',
+          matchedSection: 'FOLLOW_UP_OUTCOMES',
+          confirmedSection: 'FOLLOW_UP_OUTCOMES',
+          confidence: 0.6,
+          matchBasis: 'semantic',
+          needsUserConfirmation: true,
+          candidateSections: ['FOLLOW_UP_OUTCOMES', 'THERAPEUTIC_INTERVENTIONS'],
+          status: 'CONFIRMED',
+          order: 1
+        }
+      ],
+      sectionMapping: { mode: 'content' },
+      sectionTextsBySection: {},
+      reviewResults: null,
+      manualConfirmationRequired: false
+    });
+    assert.equal((await anonymous('GET', '/manuscript-review/mreview_authtest/history')).status, 401);
+    assert.equal((await bob('GET', '/manuscript-review/mreview_authtest/history')).status, 403);
+    assert.deepEqual((await alice('GET', '/manuscript-review/mreview_authtest/history')).data.events, []);
+
+    const reassigned = await alice('POST', '/manuscript-review/mreview_authtest/sections/cand_2/confirm', {
+      sectionId: 'THERAPEUTIC_INTERVENTIONS',
+      rerun: false
+    });
+    assert.equal(reassigned.status, 200);
+    assert.equal(reassigned.data.review.parseStatus, 'REVIEW_READY', '평가는 다시 돌리지 않고 지정만 바뀐다');
+    assert.equal(reassigned.data.review.sectionTextsBySection.THERAPEUTIC_INTERVENTIONS, 'He received acupuncture.');
+    // 같은 섹션으로 다시 지정하면 이력이 늘지 않는다
+    await alice('POST', '/manuscript-review/mreview_authtest/sections/cand_2/confirm', { sectionId: 'THERAPEUTIC_INTERVENTIONS', rerun: false });
+    // CARE 본문이 아니라고 뺀다
+    assert.equal((await alice('POST', '/manuscript-review/mreview_authtest/sections/cand_1/reject', { rerun: false })).status, 200);
+
+    const reviewEvents = (await alice('GET', '/manuscript-review/mreview_authtest/history')).data.events;
+    assert.deepEqual(
+      reviewEvents.map((event: any) => [event.type, event.detail.from, event.detail.to]),
+      [
+        ['section_change', 'FOLLOW_UP_OUTCOMES', 'THERAPEUTIC_INTERVENTIONS'],
+        ['section_change', 'PATIENT_INFORMATION', 'NOT_CARE']
+      ]
+    );
+    assert.equal(reviewEvents[0].detail.text, 'He received acupuncture.');
+    assert.equal(reviewEvents[0].actorId, aliceMember.id);
+    const storedLog: any = await ManuscriptReviewLogModel.findOne({ reviewId: 'mreview_authtest' }).sort({ at: 1 }).lean().exec();
+    assert.equal(storedLog.detail.previousBasis, 'semantic');
+    assert.equal(storedLog.detail.previousConfidence, 0.6);
+    // 관리자도 이력을 본다
+    assert.equal((await admin('GET', '/manuscript-review/mreview_authtest/history')).data.events.length, 2);
 
     // ---------------------------------------------------------------- 관리자 열람
     const refreshedMembers = await admin('GET', '/admin/users');

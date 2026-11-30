@@ -235,6 +235,25 @@ WriteActivitySchema.index({ caseId: 1, at: 1 });
 
 export const WriteActivityModel = mongoose.model('WriteActivity', WriteActivitySchema);
 
+// 원고 리뷰 변경 이력 (2026-11-30): 올림, 다시 나눔, 섹션 바꿈, 평가 실행을 시간순으로 한 줄씩. manuscriptReview/history.ts
+const ManuscriptReviewLogSchema = new mongoose.Schema(
+  {
+    id: { type: String, required: true, unique: true },
+    reviewId: { type: String, required: true },
+    at: { type: Date, required: true, default: Date.now },
+    type: { type: String, required: true },
+    /** 한 사람: 회원 또는 관리자의 users.id */
+    actorId: { type: String, default: null },
+    ok: { type: Boolean, default: true },
+    error: { type: String, default: null },
+    detail: { type: mongoose.Schema.Types.Mixed, default: null }
+  },
+  { collection: 'manuscript_review_logs', minimize: false }
+);
+ManuscriptReviewLogSchema.index({ reviewId: 1, at: 1 });
+
+export const ManuscriptReviewLogModel = mongoose.model('ManuscriptReviewLog', ManuscriptReviewLogSchema);
+
 function formatExperimentCode(mode: 'write' | 'scaffold', number: number): string {
   const prefix = mode === 'scaffold' ? 'SQ' : 'EQ';
   return `${prefix}${String(number).padStart(3, '0')}`;

@@ -39,6 +39,7 @@
 - "기존 Word 원고 검토"는 올린 원고를 문장으로 나눠 문장마다 CARE 섹션을 판정한다(MR-SEC, `llm/prompts/manuscript_sections.ts`, `manuscriptReview/contentMapper.ts`). 같은 문단에서 섹션이 같은 이웃 문장을 한 조각으로 묶은 것이 `sectionCandidates`다. 학술지 형식(Abstract·Introduction·Case report·Discussion) 원고의 "Case report" 문단이 환자 정보·임상 소견·진단·치료·경과로 갈린다.
 - 소제목 글자만 보던 예전 방식(`sectionMapper.ts`의 `mapBlocksToSectionCandidates`)은 내용 분류가 실패했을 때만 쓴다. 어느 방식으로 나눴는지는 리뷰 문서의 `sectionMapping.mode`에 남는다.
 - 문장은 외부로 보내기 전에 비식별 처리한다. 화면에서 섹션을 바꾸면 지정만 저장하고(`rerun: false`), 평가는 "CARE 검토 다시 실행"으로 한꺼번에 다시 돌린다.
+- **변경 이력**: 리뷰 문서에는 섹션 지정과 평가의 지금 상태만 있다. 올림·다시 나눔·섹션 바꿈·평가 실행은 `manuscript_review_logs` 컬렉션에 한 줄씩 남긴다(`manuscriptReview/history.ts`). 올림·다시 나눔에는 그때의 섹션 지정 전체가, 평가 실행에는 평가 결과 전체가 함께 들어간다. 리뷰를 바꾸는 경로를 새로 만들면 `recordReviewEvent`를 부른다.
 - 테스트: `npm run test:manuscript-sections`(LLM 호출 없음).
 
 ## 공유 작업 트리

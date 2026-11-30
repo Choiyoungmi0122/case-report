@@ -2117,7 +2117,35 @@ export const caseApi = {
   }
 };
 
+/** 원고 리뷰 변경 이력 한 줄 (backend manuscriptReview/history.ts) */
+export interface ManuscriptReviewEvent {
+  id: string;
+  at: string | null;
+  type: 'import' | 'remap' | 'section_change' | 'review_run';
+  actorId: string | null;
+  ok: boolean;
+  error: string | null;
+  detail: {
+    fileName?: string;
+    mapping?: { mode: 'content' | 'heading'; unitCount?: number; error?: string } | null;
+    candidateCount?: number;
+    sectionCounts?: Record<string, number>;
+    text?: string;
+    headingText?: string | null;
+    from?: string;
+    to?: string;
+    trigger?: string;
+    adequacyBySection?: Record<string, string>;
+    missingCountBySection?: Record<string, number>;
+  };
+}
+
 export const manuscriptReviewApi = {
+  getHistory: async (reviewId: string) => {
+    const response = await api.get<{ events: ManuscriptReviewEvent[] }>(`/manuscript-review/${reviewId}/history`);
+    return response.data.events;
+  },
+
   importDocx: async (file: File) => {
     const formData = new FormData();
     formData.append('file', file);

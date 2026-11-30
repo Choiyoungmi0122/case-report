@@ -3,6 +3,7 @@ import { useNavigate, useParams } from 'react-router-dom';
 import { renderClinicalAnonymizedText } from '../utils/publicationRenderer';
 import {
   ManuscriptReviewDocument,
+  ManuscriptReviewEvent,
   ManuscriptSectionCandidate,
   ManuscriptReviewSectionId,
   manuscriptReviewApi
@@ -46,6 +47,56 @@ const SECTION_COLORS: Record<ManuscriptReviewSectionId, [string, string]> = {
 
 const NOT_CARE = 'NOT_CARE';
 
+/** 이력에 적힌 섹션 값(섹션 id, NOT_CARE, PENDING)을 화면 이름으로 */
+function assignmentLabel(value: string | undefined) {
+  if (!value || value === 'PENDING') return '미정';
+  if (value === NOT_CARE) return 'CARE 본문 아님';
+  return SECTION_LABELS[value as ManuscriptReviewSectionId] || value;
+}
+
+const REVIEW_TRIGGER_LABELS: Record<string, string> = {
+  import: '원고를 올린 직후',
+  manual: '"CARE 검토 다시 실행"',
+  section_change: '섹션을 바꾼 직후',
+  remap: '내용으로 다시 나눈 직후'
+};
+
+function formatEventTime(value: string | null) {
+  if (!value) return '';
+  return new Date(value).toLocaleString('ko-KR', { month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', second: '2-digit' });
+}
+
+/** 변경 이력 한 줄의 제목과 설명 */
+function describeEvent(event: ManuscriptReviewEvent): { title: string; lines: string[] } {
+  const detail = event.detail || {};
+  if (event.type === 'import' || event.type === 'remap') {
+    const counts = detail.sectionCounts || {};
+    const found = SECTION_ORDER.filter((sectionId) => counts[sectionId]).length;
+    return {
+      title: event.type === 'import' ? '원고 올림' : '문장 내용으로 다시 나눔',
+      lines: [
+        `${detail.mapping?.mode === 'content' ? '문장 내용으로' : '소제목 글자로'} 나눔 · 조각 ${detail.candidateCount ?? 0}개 · 섹션 ${found}개에서 내용을 찾음`,
+        ...(detail.mapping?.error ? [`내용 분류 실패: ${detail.mapping.error}`] : [])
+      ]
+    };
+  }
+  if (event.type === 'section_change') {
+    const text = String(detail.text || '');
+    return {
+      title: `섹션 바꿈: ${assignmentLabel(detail.from)} → ${assignmentLabel(detail.to)}`,
+      lines: [text.length > 160 ? `${text.slice(0, 160)}…` : text]
+    };
+  }
+  const adequacy = detail.adequacyBySection || {};
+  const count = (value: string) => Object.values(adequacy).filter((item) => item === value).length;
+  return {
+    title: `섹션별 평가 실행 (${REVIEW_TRIGGER_LABELS[String(detail.trigger || '')] || detail.trigger || ''})`,
+    lines: event.ok
+      ? [`충분 ${count('ADEQUATE')} · 보완 권장 ${count('BORDERLINE')} · 부족 ${count('INSUFFICIENT')}`]
+      : []
+  };
+}
+
 function getAdequacyLabel(value: string) {
   switch (value) {
     case 'ADEQUATE':
@@ -84,6 +135,16 @@ export default function ManuscriptReviewResultPage() {
   const [isSubmittingCandidate, setIsSubmittingCandidate] = useState<string | null>(null);
   const [isRerunning, setIsRerunning] = useState(false);
   const [onlyFlagged, setOnlyFlagged] = useState(false);
+  const [history, setHistory] = useState<ManuscriptReviewEvent[]>([]);
+
+  // 변경 이력은 리뷰가 바뀔 때마다 다시 읽는다(섹션 바꿈, 평가 실행이 한 줄씩 늘어난다).
+  useEffect(() => {
+    if (!reviewId || !review) return;
+    manuscriptReviewApi
+      .getHistory(reviewId)
+      .then(setHistory)
+      .catch(() => undefined);
+  }, [reviewId, review]);
 
   const loadReview = async (showLoader = false) => {
     if (!reviewId) return;
@@ -517,6 +578,39 @@ export default function ManuscriptReviewResultPage() {
               </article>
             ))}
           </div>
+        </section>
+
+        <section className="manuscript-review-panel">
+          <div className="manuscript-review-panel-header">
+            <div>
+              <h2>변경 이력</h2>
+              <p>원고를 올린 것, 섹션을 바꾼 것, 평가를 다시 한 것이 시간순으로 남습니다. 앞선 평가 결과도 지워지지 않고 저장됩니다.</p>
+            </div>
+          </div>
+          {history.length === 0 ? (
+            <p className="manuscript-review-empty">이 리뷰는 이력을 남기기 전에 만든 것입니다. 지금부터 하는 변경은 기록됩니다.</p>
+          ) : (
+            <ol className="manuscript-review-history">
+              {history.map((event) => {
+                const described = describeEvent(event);
+                return (
+                  <li key={event.id} className={event.ok ? '' : 'is-failed'}>
+                    <span className="manuscript-review-history-time">{formatEventTime(event.at)}</span>
+                    <div>
+                      <strong>
+                        {described.title}
+                        {event.ok ? '' : ' · 실패'}
+                      </strong>
+                      {described.lines.filter(Boolean).map((line, index) => (
+                        <p key={index}>{line}</p>
+                      ))}
+                      {event.error ? <p>{event.error}</p> : null}
+                    </div>
+                  </li>
+                );
+              })}
+            </ol>
+          )}
         </section>
       </div>
     </div>

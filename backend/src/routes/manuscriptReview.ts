@@ -10,6 +10,13 @@ import { extractDocxContent } from '../manuscriptReview/parser';
 import { buildSectionTextsBySection, mapBlocksToSectionCandidates } from '../manuscriptReview/sectionMapper';
 import { mapBlocksByContent } from '../manuscriptReview/contentMapper';
 import {
+  candidateAssignment,
+  listReviewEvents,
+  mappingEventDetail,
+  recordReviewEvent,
+  reviewRunDetail
+} from '../manuscriptReview/history';
+import {
   ImportedDocumentBlock,
   ManuscriptReviewDocument,
   ManuscriptReviewSectionId,
@@ -101,6 +108,38 @@ async function mapSections(
   }
 }
 
+/** 조각 하나의 섹션을 바꾼 것을 이력에 남긴다(바꾸기 전과 후). 지정이 그대로면 남기지 않는다. */
+async function recordSectionChange(
+  reviewId: string,
+  actorId: string,
+  before: ManuscriptSectionCandidate[],
+  after: ManuscriptSectionCandidate[],
+  candidateId: string
+) {
+  const previous = before.find((candidate) => candidate.candidateId === candidateId);
+  const next = after.find((candidate) => candidate.candidateId === candidateId);
+  if (!previous || !next) return;
+  const from = candidateAssignment(previous);
+  const to = candidateAssignment(next);
+  if (from === to) return;
+  await recordReviewEvent({
+    reviewId,
+    type: 'section_change',
+    actorId,
+    detail: {
+      candidateId,
+      order: previous.order ?? null,
+      headingText: previous.headingText || null,
+      text: previous.detectedText,
+      from,
+      to,
+      // AI 가 붙였던 것을 사람이 바꾼 것인지, 사람이 바꾼 것을 다시 바꾼 것인지
+      previousBasis: previous.matchBasis,
+      previousConfidence: previous.confidence
+    }
+  });
+}
+
 /**
  * 섹션 지정만 바꾸고 평가는 다시 돌리지 않는다. 평가가 지금 지정과 맞지 않게 되므로 REVIEW_READY 로 둔다
  * (화면이 "CARE 검토 다시 실행"을 안내한다). 조각이 많아 하나 바꿀 때마다 전체 평가를 돌리면 느리고 비용이 든다.
@@ -115,16 +154,37 @@ async function saveCandidatesWithoutReview(id: string, sectionCandidates: Manusc
   return manuscriptReviewModel.getById(id);
 }
 
-async function rerunReview(document: ManuscriptReviewDocument) {
+/**
+ * 섹션별 평가를 돌리고 결과를 저장한다. 결과 전체를 변경 이력에도 남긴다(다음 평가가 덮어써도 남도록).
+ * trigger: 무엇 때문에 돌렸는지(import, manual, section_change, remap).
+ */
+async function rerunReview(document: ManuscriptReviewDocument, context: { trigger: string; actorId?: string | null }) {
   // Stored (raw) section text keeps the document readable for the user; the
   // de-identified projection is what the review chains receive.
   const sectionTextsBySection = buildSectionTextsBySection(document.sectionCandidates || []);
   const manualConfirmationRequired = (document.sectionCandidates || []).some(
     (candidate) => candidate.status === 'PENDING'
   );
-  const reviewResults = await runImportedManuscriptReview(
-    await buildOutboundManuscriptDocument(document)
-  );
+  let reviewResults;
+  try {
+    reviewResults = await runImportedManuscriptReview(await buildOutboundManuscriptDocument(document));
+  } catch (error: any) {
+    await recordReviewEvent({
+      reviewId: document.id,
+      type: 'review_run',
+      actorId: context.actorId,
+      ok: false,
+      error: String(error?.message || error).slice(0, 500),
+      detail: { trigger: context.trigger }
+    });
+    throw error;
+  }
+  await recordReviewEvent({
+    reviewId: document.id,
+    type: 'review_run',
+    actorId: context.actorId,
+    detail: reviewRunDetail(context.trigger, reviewResults)
+  });
 
   const parseStatus = manualConfirmationRequired ? 'NEEDS_SECTION_CONFIRMATION' : 'REVIEWED';
 
@@ -175,8 +235,15 @@ router.post('/import', upload.single('file'), async (req: Request, res: Response
     if (!created) {
       return res.status(500).json({ error: 'Imported manuscript could not be loaded after creation.' });
     }
+    const actorId = getAuthUser(req)!.id;
+    await recordReviewEvent({
+      reviewId: id,
+      type: 'import',
+      actorId,
+      detail: mappingEventDetail({ fileName: file.originalname, sectionMapping, candidates: sectionCandidates })
+    });
 
-    const reviewed = await rerunReview(created);
+    const reviewed = await rerunReview(created, { trigger: 'import', actorId });
     return res.status(201).json({
       reviewId: id,
       review: reviewed
@@ -201,6 +268,16 @@ router.get('/:id', async (req: Request, res: Response) => {
   }
 });
 
+/** 변경 이력: 올림, 다시 나눔, 섹션 바꿈, 평가 실행 (manuscriptReview/history.ts) */
+router.get('/:id/history', async (req: Request, res: Response) => {
+  try {
+    return res.json({ events: await listReviewEvents(req.params.id) });
+  } catch (error: any) {
+    console.error('Error getting manuscript review history:', error);
+    return res.status(500).json({ error: error.message });
+  }
+});
+
 router.post('/:id/run-review', async (req: Request, res: Response) => {
   try {
     const review = await manuscriptReviewModel.getById(req.params.id);
@@ -208,7 +285,7 @@ router.post('/:id/run-review', async (req: Request, res: Response) => {
       return res.status(404).json({ error: 'Manuscript review not found.' });
     }
 
-    const rerun = await rerunReview(review);
+    const rerun = await rerunReview(review, { trigger: 'manual', actorId: getAuthUser(req)!.id });
     return res.json({
       reviewId: req.params.id,
       review: rerun
@@ -226,10 +303,17 @@ router.post('/:id/remap', async (req: Request, res: Response) => {
     if (!review) {
       return res.status(404).json({ error: 'Manuscript review not found.' });
     }
+    const actorId = getAuthUser(req)!.id;
     const { sectionCandidates, sectionMapping } = await mapSections(review.blocks || [], review.fileName);
     await manuscriptReviewModel.update(review.id, { sectionCandidates, sectionMapping });
+    await recordReviewEvent({
+      reviewId: review.id,
+      type: 'remap',
+      actorId,
+      detail: mappingEventDetail({ fileName: review.fileName, sectionMapping, candidates: sectionCandidates })
+    });
     const updated = await manuscriptReviewModel.getById(review.id);
-    const rerun = await rerunReview(updated!);
+    const rerun = await rerunReview(updated!, { trigger: 'remap', actorId });
     return res.json({ reviewId: review.id, review: rerun });
   } catch (error: any) {
     console.error('Error remapping manuscript review:', error);
@@ -265,6 +349,8 @@ router.post('/:id/sections/:candidateId/confirm', async (req: Request, res: Resp
         rejectedReason: undefined
       };
     });
+    const actorId = getAuthUser(req)!.id;
+    await recordSectionChange(id, actorId, review.sectionCandidates || [], nextCandidates, candidateId);
 
     if (!rerunNow) {
       return res.json({ reviewId: id, review: await saveCandidatesWithoutReview(id, nextCandidates) });
@@ -279,7 +365,7 @@ router.post('/:id/sections/:candidateId/confirm', async (req: Request, res: Resp
       return res.status(404).json({ error: 'Updated manuscript review not found.' });
     }
 
-    const rerun = await rerunReview(updated);
+    const rerun = await rerunReview(updated, { trigger: 'section_change', actorId });
     return res.json({
       reviewId: id,
       review: rerun
@@ -310,6 +396,8 @@ router.post('/:id/sections/:candidateId/reject', async (req: Request, res: Respo
         rejectedReason: 'USER_REJECTED'
       };
     });
+    const actorId = getAuthUser(req)!.id;
+    await recordSectionChange(id, actorId, review.sectionCandidates || [], nextCandidates, candidateId);
 
     if (!rerunNow) {
       return res.json({ reviewId: id, review: await saveCandidatesWithoutReview(id, nextCandidates) });
@@ -324,7 +412,7 @@ router.post('/:id/sections/:candidateId/reject', async (req: Request, res: Respo
       return res.status(404).json({ error: 'Updated manuscript review not found.' });
     }
 
-    const rerun = await rerunReview(updated);
+    const rerun = await rerunReview(updated, { trigger: 'section_change', actorId });
     return res.json({
       reviewId: id,
       review: rerun
