@@ -187,3 +187,159 @@
     flex-direction: column;
   }
 }
+
+/* ---- 원고 내용별 CARE 섹션 (문장 내용으로 나눈 결과) ---- */
+.manuscript-review-panel-header {
+  display: flex;
+  justify-content: space-between;
+  align-items: flex-start;
+  gap: 16px;
+  flex-wrap: wrap;
+}
+
+.manuscript-review-toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 13px;
+  color: #4b5563;
+  white-space: nowrap;
+}
+
+.manuscript-review-coverage {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin: 12px 0;
+}
+
+.manuscript-review-coverage-chip {
+  padding: 3px 10px;
+  border-radius: 999px;
+  font-size: 12px;
+  font-weight: 600;
+}
+
+.manuscript-review-coverage-chip.is-missing {
+  background: #fff;
+  border: 1px dashed #d1d5db;
+  color: #9ca3af;
+  font-weight: 500;
+}
+
+.manuscript-review-outdated {
+  margin: 0 0 12px;
+  padding: 10px 12px;
+  border-radius: 6px;
+  background: #fdf6ea;
+  border: 1px solid #e8d2a8;
+  color: #6b4a12;
+  font-size: 14px;
+  line-height: 1.6;
+}
+
+.manuscript-review-body {
+  border: 1px solid #e5e7eb;
+  border-radius: 8px;
+  max-height: 640px;
+  overflow-y: auto;
+  background: #fff;
+}
+
+.manuscript-review-body-heading {
+  padding: 10px 14px 6px;
+  background: #f9fafb;
+  border-top: 1px solid #e5e7eb;
+  border-bottom: 1px solid #e5e7eb;
+  color: #374151;
+  font-size: 13px;
+  font-weight: 700;
+}
+
+.manuscript-review-body-heading:first-child {
+  border-top: none;
+}
+
+.manuscript-review-segment {
+  display: grid;
+  grid-template-columns: 150px minmax(0, 1fr);
+  gap: 12px;
+  padding: 8px 14px;
+  border-bottom: 1px solid #f3f4f6;
+}
+
+.manuscript-review-segment.is-flagged {
+  background: #fffbeb;
+}
+
+.manuscript-review-segment.is-other .manuscript-review-segment-text {
+  color: #9ca3af;
+}
+
+.manuscript-review-segment-side {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 4px;
+}
+
+.manuscript-review-segment-side select {
+  width: 100%;
+  padding: 4px 6px;
+  border: 1px solid #d1d5db;
+  border-radius: 6px;
+  background: #fff;
+  font-size: 12px;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.manuscript-review-flag,
+.manuscript-review-manual {
+  padding: 1px 6px;
+  border-radius: 4px;
+  font-size: 11px;
+  font-weight: 600;
+}
+
+.manuscript-review-flag {
+  background: #fde68a;
+  color: #78350f;
+}
+
+.manuscript-review-manual {
+  background: #e5e7eb;
+  color: #374151;
+}
+
+.manuscript-review-alt {
+  border: none;
+  background: transparent;
+  padding: 0;
+  color: #2563eb;
+  font-size: 11px;
+  text-align: left;
+  cursor: pointer;
+  text-decoration: underline;
+}
+
+.manuscript-review-segment-text {
+  font-size: 14px;
+  line-height: 1.7;
+  color: #1f2937;
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+
+.manuscript-review-empty {
+  margin: 0;
+  padding: 16px;
+  color: #6b7280;
+  font-size: 14px;
+}
+
+@media (max-width: 720px) {
+  .manuscript-review-segment {
+    grid-template-columns: 1fr;
+  }
+}

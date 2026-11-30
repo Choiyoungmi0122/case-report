@@ -57,6 +57,7 @@
     "test:write-draft-verify": "tsx tests/llm/writeDraftVerify.test.ts",
     "test:write-visit-dates": "tsx tests/llm/writeVisitDates.test.ts",
     "test:write-care-checklist": "tsx tests/llm/writeCareItemChecklist.test.ts",
+    "test:manuscript-sections": "tsx tests/manuscriptReview/contentMapper.test.ts",
     "test:auth": "tsx tests/auth/authFlow.integration.test.ts"
   },
   "keywords": [],

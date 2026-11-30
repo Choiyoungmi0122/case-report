@@ -48,7 +48,27 @@ export interface ManuscriptSectionCandidate {
   candidateSections: ManuscriptReviewSectionId[];
   status: ManuscriptSectionCandidateStatus;
   confirmedSection?: ManuscriptReviewSectionId;
+  /** USER_REJECTED: 사용자가 뺌. NOT_CARE_CONTENT: 내용 분류가 CARE 본문이 아니라고 봄(저자, 참고문헌 등) */
   rejectedReason?: string;
+  /** 원고에서의 순서 (내용 기반 분류, contentMapper.ts) */
+  order?: number;
+  /** 내용 분류가 함께 고려한 다른 섹션 */
+  alternativeSection?: ManuscriptReviewSectionId;
+  /** 이 조각에 든 문장 번호의 처음과 끝 */
+  unitRange?: [number, number];
+}
+
+/** 섹션을 어떻게 나눴는지. content: 문장 내용으로(MR-SEC), heading: 소제목 글자로(예전 방식, 내용 분류가 실패했을 때) */
+export interface ManuscriptSectionMapping {
+  mode: 'content' | 'heading';
+  promptVersion?: string;
+  model?: string;
+  unitCount?: number;
+  /** 판정을 받지 못한 문장 수 */
+  unlabeledCount?: number;
+  mappedAt?: string;
+  /** 내용 분류가 실패해 소제목 방식으로 돌아갔을 때의 이유 */
+  error?: string;
 }
 
 export interface ManuscriptSectionAssessment {
@@ -119,6 +139,7 @@ export interface ManuscriptReviewDocument {
   rawHtml?: string;
   blocks: ImportedDocumentBlock[];
   sectionCandidates: ManuscriptSectionCandidate[];
+  sectionMapping?: ManuscriptSectionMapping | null;
   sectionTextsBySection: Partial<Record<ManuscriptReviewSectionId, string>>;
   reviewResults?: ManuscriptReviewRunResult | null;
   manualConfirmationRequired: boolean;

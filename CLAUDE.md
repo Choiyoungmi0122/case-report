@@ -35,6 +35,12 @@
 - **작업 내역**: 이 흐름에서 바꾸는 요청은 모두 `write_activity_logs` 컬렉션에 한 줄씩 남는다(`studyWrite/activityLog.ts`의 `writeActivityRecorder`, 라우터 맨 앞). 사용자가 보낸 것(답, 지시, 고친 본문)과 AI 결과(새 본문, 질문, 점검 판정, AI 원고 검사)를 함께 담는다. 응답 본문에서 골라 담으므로, 라우트를 새로 만들면 `activityLog.ts`의 `extract`에 그 경로를 넣는다(넣지 않아도 "METHOD 경로"로 요청은 남는다). 응답 뒤에 이어지는 작업의 결과는 `recordWriteActivity`를 직접 부른다(초안 생성이 그렇다).
 - 테스트: `npm run test:auth`가 두 칸이 섞이지 않는지와 접근 권한을 확인한다.
 
+## 원고 리뷰의 섹션 분류 (2026-11-30)
+- "기존 Word 원고 검토"는 올린 원고를 문장으로 나눠 문장마다 CARE 섹션을 판정한다(MR-SEC, `llm/prompts/manuscript_sections.ts`, `manuscriptReview/contentMapper.ts`). 같은 문단에서 섹션이 같은 이웃 문장을 한 조각으로 묶은 것이 `sectionCandidates`다. 학술지 형식(Abstract·Introduction·Case report·Discussion) 원고의 "Case report" 문단이 환자 정보·임상 소견·진단·치료·경과로 갈린다.
+- 소제목 글자만 보던 예전 방식(`sectionMapper.ts`의 `mapBlocksToSectionCandidates`)은 내용 분류가 실패했을 때만 쓴다. 어느 방식으로 나눴는지는 리뷰 문서의 `sectionMapping.mode`에 남는다.
+- 문장은 외부로 보내기 전에 비식별 처리한다. 화면에서 섹션을 바꾸면 지정만 저장하고(`rerun: false`), 평가는 "CARE 검토 다시 실행"으로 한꺼번에 다시 돌린다.
+- 테스트: `npm run test:manuscript-sections`(LLM 호출 없음).
+
 ## 공유 작업 트리
 - 여러 세션이 같은 작업 트리를 쓴다. 자기 파일만 `git add -- <경로>`로 커밋하고, `git stash`·`git add -A`를 쓰지 않는다.
 - 다른 세션이 이미 스테이징해 둔 파일이 있을 수 있다. 커밋 전에 `git diff --cached --name-only`를 확인하고, 내 파일만 담으려면 `git commit -- <내 경로들>`(경로 지정 커밋)을 쓴다. 그냥 `git commit`은 남이 스테이징한 것까지 담는다.

@@ -1365,6 +1365,10 @@ export interface ManuscriptSectionCandidate {
   status: 'PENDING' | 'CONFIRMED' | 'REJECTED';
   confirmedSection?: ManuscriptReviewSectionId;
   rejectedReason?: string;
+  /** 원고에서의 순서 (문장 내용으로 나눈 리뷰) */
+  order?: number;
+  /** 내용 분류가 함께 고려한 다른 섹션 */
+  alternativeSection?: ManuscriptReviewSectionId;
 }
 
 export interface ManuscriptSectionAssessment {
@@ -1416,6 +1420,16 @@ export interface ManuscriptReviewDocument {
   rawHtml?: string;
   blocks: ImportedDocumentBlock[];
   sectionCandidates: ManuscriptSectionCandidate[];
+  /** 섹션을 어떻게 나눴는지. content: 문장 내용으로, heading: 소제목 글자로(예전 방식) */
+  sectionMapping?: {
+    mode: 'content' | 'heading';
+    promptVersion?: string;
+    model?: string;
+    unitCount?: number;
+    unlabeledCount?: number;
+    mappedAt?: string;
+    error?: string;
+  } | null;
   sectionTextsBySection: Partial<Record<ManuscriptReviewSectionId, string>>;
   reviewResults?: ManuscriptReviewRunResult | null;
   manualConfirmationRequired: boolean;
@@ -2133,25 +2147,37 @@ export const manuscriptReviewApi = {
     return response.data;
   },
 
+  /** rerun 이 false 면 섹션 지정만 바꾸고 평가는 다시 돌리지 않는다. */
   confirmSectionCandidate: async (
     reviewId: string,
     candidateId: string,
-    sectionId: ManuscriptReviewSectionId
+    sectionId: ManuscriptReviewSectionId,
+    rerun = true
   ) => {
     const response = await api.post<{
       reviewId: string;
       review: ManuscriptReviewDocument;
     }>(`/manuscript-review/${reviewId}/sections/${candidateId}/confirm`, {
-      sectionId
+      sectionId,
+      rerun
     });
     return response.data;
   },
 
-  rejectSectionCandidate: async (reviewId: string, candidateId: string) => {
+  rejectSectionCandidate: async (reviewId: string, candidateId: string, rerun = true) => {
     const response = await api.post<{
       reviewId: string;
       review: ManuscriptReviewDocument;
-    }>(`/manuscript-review/${reviewId}/sections/${candidateId}/reject`);
+    }>(`/manuscript-review/${reviewId}/sections/${candidateId}/reject`, { rerun });
+    return response.data;
+  },
+
+  /** 저장된 원고를 문장 내용으로 다시 나누고 평가도 다시 한다. */
+  remapSections: async (reviewId: string) => {
+    const response = await api.post<{
+      reviewId: string;
+      review: ManuscriptReviewDocument;
+    }>(`/manuscript-review/${reviewId}/remap`);
     return response.data;
   }
 };

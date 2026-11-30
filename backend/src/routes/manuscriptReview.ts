@@ -8,9 +8,13 @@ import {
 import { ManuscriptReviewModel } from '../models/manuscriptReviewModel';
 import { extractDocxContent } from '../manuscriptReview/parser';
 import { buildSectionTextsBySection, mapBlocksToSectionCandidates } from '../manuscriptReview/sectionMapper';
+import { mapBlocksByContent } from '../manuscriptReview/contentMapper';
 import {
+  ImportedDocumentBlock,
   ManuscriptReviewDocument,
   ManuscriptReviewSectionId,
+  ManuscriptSectionCandidate,
+  ManuscriptSectionMapping,
   MANUSCRIPT_REVIEW_SECTION_IDS
 } from '../manuscriptReview/types';
 import { runImportedManuscriptReview } from '../manuscriptReview/adapters';
@@ -79,6 +83,38 @@ async function buildOutboundManuscriptDocument(document: ManuscriptReviewDocumen
   };
 }
 
+/**
+ * 원고 블록을 CARE 섹션으로 나눈다. 문장 내용으로 판정하고(MR-SEC), 실패하면 소제목 글자만 보던 예전 방식으로 나눈다.
+ */
+async function mapSections(
+  blocks: ImportedDocumentBlock[],
+  fileName?: string
+): Promise<{ sectionCandidates: ManuscriptSectionCandidate[]; sectionMapping: ManuscriptSectionMapping }> {
+  try {
+    return await mapBlocksByContent(blocks, { fileName });
+  } catch (error: any) {
+    console.error('[manuscript-review] content mapping failed, falling back to headings', error);
+    return {
+      sectionCandidates: mapBlocksToSectionCandidates(blocks),
+      sectionMapping: { mode: 'heading', mappedAt: new Date().toISOString(), error: String(error?.message || error).slice(0, 300) }
+    };
+  }
+}
+
+/**
+ * 섹션 지정만 바꾸고 평가는 다시 돌리지 않는다. 평가가 지금 지정과 맞지 않게 되므로 REVIEW_READY 로 둔다
+ * (화면이 "CARE 검토 다시 실행"을 안내한다). 조각이 많아 하나 바꿀 때마다 전체 평가를 돌리면 느리고 비용이 든다.
+ */
+async function saveCandidatesWithoutReview(id: string, sectionCandidates: ManuscriptSectionCandidate[]) {
+  await manuscriptReviewModel.update(id, {
+    sectionCandidates,
+    sectionTextsBySection: buildSectionTextsBySection(sectionCandidates),
+    manualConfirmationRequired: sectionCandidates.some((candidate) => candidate.status === 'PENDING'),
+    parseStatus: 'REVIEW_READY'
+  });
+  return manuscriptReviewModel.getById(id);
+}
+
 async function rerunReview(document: ManuscriptReviewDocument) {
   // Stored (raw) section text keeps the document readable for the user; the
   // de-identified projection is what the review chains receive.
@@ -115,7 +151,7 @@ router.post('/import', upload.single('file'), async (req: Request, res: Response
     }
 
     const parsed = await extractDocxContent(file.buffer);
-    const sectionCandidates = mapBlocksToSectionCandidates(parsed.blocks);
+    const { sectionCandidates, sectionMapping } = await mapSections(parsed.blocks, file.originalname);
     const sectionTextsBySection = buildSectionTextsBySection(sectionCandidates);
     const manualConfirmationRequired = sectionCandidates.some((candidate) => candidate.status === 'PENDING');
 
@@ -128,6 +164,7 @@ router.post('/import', upload.single('file'), async (req: Request, res: Response
       rawHtml: parsed.rawHtml,
       blocks: parsed.blocks,
       sectionCandidates,
+      sectionMapping,
       sectionTextsBySection,
       reviewResults: null,
       manualConfirmationRequired,
@@ -182,10 +219,30 @@ router.post('/:id/run-review', async (req: Request, res: Response) => {
   }
 });
 
+/** 저장된 원고를 내용으로 다시 나누고 평가도 다시 돌린다 (예전 방식으로 나눈 리뷰, 분류가 실패했던 리뷰용). 손으로 고친 지정은 지워진다. */
+router.post('/:id/remap', async (req: Request, res: Response) => {
+  try {
+    const review = await manuscriptReviewModel.getById(req.params.id);
+    if (!review) {
+      return res.status(404).json({ error: 'Manuscript review not found.' });
+    }
+    const { sectionCandidates, sectionMapping } = await mapSections(review.blocks || [], review.fileName);
+    await manuscriptReviewModel.update(review.id, { sectionCandidates, sectionMapping });
+    const updated = await manuscriptReviewModel.getById(review.id);
+    const rerun = await rerunReview(updated!);
+    return res.json({ reviewId: review.id, review: rerun });
+  } catch (error: any) {
+    console.error('Error remapping manuscript review:', error);
+    return res.status(500).json({ error: error.message });
+  }
+});
+
 router.post('/:id/sections/:candidateId/confirm', async (req: Request, res: Response) => {
   try {
     const { id, candidateId } = req.params;
     const { sectionId } = req.body as { sectionId?: string };
+    // rerun: false 면 섹션 지정만 바꾼다(평가는 사용자가 한꺼번에 다시 돌린다)
+    const rerunNow = req.body?.rerun !== false;
     const review = await manuscriptReviewModel.getById(id);
     if (!review) {
       return res.status(404).json({ error: 'Manuscript review not found.' });
@@ -204,9 +261,14 @@ router.post('/:id/sections/:candidateId/confirm', async (req: Request, res: Resp
         status: 'CONFIRMED' as const,
         needsUserConfirmation: false,
         confidence: Math.max(candidate.confidence || 0, 0.82),
-        matchBasis: 'manual' as const
+        matchBasis: 'manual' as const,
+        rejectedReason: undefined
       };
     });
+
+    if (!rerunNow) {
+      return res.json({ reviewId: id, review: await saveCandidatesWithoutReview(id, nextCandidates) });
+    }
 
     await manuscriptReviewModel.update(id, {
       sectionCandidates: nextCandidates
@@ -231,6 +293,7 @@ router.post('/:id/sections/:candidateId/confirm', async (req: Request, res: Resp
 router.post('/:id/sections/:candidateId/reject', async (req: Request, res: Response) => {
   try {
     const { id, candidateId } = req.params;
+    const rerunNow = req.body?.rerun !== false;
     const review = await manuscriptReviewModel.getById(id);
     if (!review) {
       return res.status(404).json({ error: 'Manuscript review not found.' });
@@ -247,6 +310,10 @@ router.post('/:id/sections/:candidateId/reject', async (req: Request, res: Respo
         rejectedReason: 'USER_REJECTED'
       };
     });
+
+    if (!rerunNow) {
+      return res.json({ reviewId: id, review: await saveCandidatesWithoutReview(id, nextCandidates) });
+    }
 
     await manuscriptReviewModel.update(id, {
       sectionCandidates: nextCandidates

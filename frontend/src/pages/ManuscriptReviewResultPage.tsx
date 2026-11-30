@@ -25,6 +25,27 @@ const SECTION_LABELS: Record<ManuscriptReviewSectionId, string> = {
   INFORMED_CONSENT: '사전 동의'
 };
 
+const SECTION_ORDER = Object.keys(SECTION_LABELS) as ManuscriptReviewSectionId[];
+
+/** 본문 옆 섹션 표시의 색 (배경, 글자) */
+const SECTION_COLORS: Record<ManuscriptReviewSectionId, [string, string]> = {
+  TITLE: ['#e5e7eb', '#1f2937'],
+  KEYWORDS: ['#e5e7eb', '#1f2937'],
+  ABSTRACT: ['#ede9fe', '#4c1d95'],
+  INTRODUCTION: ['#dbeafe', '#1e3a8a'],
+  PATIENT_INFORMATION: ['#dcfce7', '#14532d'],
+  CLINICAL_FINDINGS: ['#ccfbf1', '#134e4a'],
+  TIMELINE: ['#fef9c3', '#713f12'],
+  DIAGNOSTIC_ASSESSMENT: ['#ffedd5', '#7c2d12'],
+  THERAPEUTIC_INTERVENTIONS: ['#fee2e2', '#7f1d1d'],
+  FOLLOW_UP_OUTCOMES: ['#fce7f3', '#831843'],
+  DISCUSSION_CONCLUSION: ['#e0e7ff', '#312e81'],
+  PATIENT_PERSPECTIVE: ['#cffafe', '#164e63'],
+  INFORMED_CONSENT: ['#f3e8ff', '#581c87']
+};
+
+const NOT_CARE = 'NOT_CARE';
+
 function getAdequacyLabel(value: string) {
   switch (value) {
     case 'ADEQUATE':
@@ -39,12 +60,18 @@ function getAdequacyLabel(value: string) {
 function getStatusLabel(value: string) {
   switch (value) {
     case 'READY':
-      return '구조 감지';
+      return '원고에 있음';
     case 'INCOMPLETE':
       return '불확실';
     default:
-      return '미감지';
+      return '원고에서 못 찾음';
   }
+}
+
+/** 조각이 지금 어느 섹션으로 잡혀 있는지. CARE 본문이 아니면 null */
+function currentSection(candidate: ManuscriptSectionCandidate): ManuscriptReviewSectionId | null {
+  if (candidate.status !== 'CONFIRMED') return null;
+  return candidate.confirmedSection || candidate.matchedSection || null;
 }
 
 export default function ManuscriptReviewResultPage() {
@@ -56,6 +83,7 @@ export default function ManuscriptReviewResultPage() {
   const [feedback, setFeedback] = useState<string | null>(null);
   const [isSubmittingCandidate, setIsSubmittingCandidate] = useState<string | null>(null);
   const [isRerunning, setIsRerunning] = useState(false);
+  const [onlyFlagged, setOnlyFlagged] = useState(false);
 
   const loadReview = async (showLoader = false) => {
     if (!reviewId) return;
@@ -77,10 +105,61 @@ export default function ManuscriptReviewResultPage() {
     void loadReview(true);
   }, [reviewId]);
 
-  const pendingCandidates = useMemo(
-    () => (review?.sectionCandidates || []).filter((candidate) => candidate.status === 'PENDING'),
-    [review]
-  );
+  const candidates = review?.sectionCandidates || [];
+  // 문장 내용으로 나눈 리뷰인가. 예전 리뷰(소제목 글자로만 나눔)는 아래의 "확인 필요" 목록을 쓴다.
+  const contentMapped = review?.sectionMapping?.mode === 'content';
+
+  const pendingCandidates = useMemo(() => candidates.filter((candidate) => candidate.status === 'PENDING'), [candidates]);
+
+  /** 원고 순서대로: 소제목 줄과, 그 아래 조각들 */
+  const bodyRows = useMemo(() => {
+    if (!review || !contentMapped) return [];
+    const byBlock = new Map<string, ManuscriptSectionCandidate[]>();
+    for (const candidate of candidates) {
+      const blockId = candidate.blockIds[0];
+      byBlock.set(blockId, [...(byBlock.get(blockId) || []), candidate]);
+    }
+    const rows: Array<{ kind: 'heading'; key: string; text: string } | { kind: 'segment'; key: string; candidate: ManuscriptSectionCandidate }> = [];
+    for (const block of [...review.blocks].sort((a, b) => a.order - b.order)) {
+      const own = (byBlock.get(block.blockId) || []).sort((a, b) => (a.order ?? 0) - (b.order ?? 0));
+      if (block.blockType === 'heading' && own.length === 0) {
+        rows.push({ kind: 'heading', key: block.blockId, text: block.text });
+        continue;
+      }
+      for (const candidate of own) rows.push({ kind: 'segment', key: candidate.candidateId, candidate });
+    }
+    return rows;
+  }, [review, candidates, contentMapped]);
+
+  const coverage = useMemo(() => {
+    const counts = new Map<ManuscriptReviewSectionId, number>();
+    for (const candidate of candidates) {
+      const sectionId = currentSection(candidate);
+      if (sectionId) counts.set(sectionId, (counts.get(sectionId) || 0) + 1);
+    }
+    return counts;
+  }, [candidates]);
+
+  const flaggedCount = candidates.filter((candidate) => candidate.needsUserConfirmation).length;
+  const reviewOutdated = review?.parseStatus === 'REVIEW_READY';
+
+  /** 섹션 지정만 바꾼다. 평가는 "CARE 검토 다시 실행"으로 한꺼번에 다시 돌린다. */
+  const handleAssign = async (candidate: ManuscriptSectionCandidate, value: string) => {
+    if (!reviewId) return;
+    setIsSubmittingCandidate(candidate.candidateId);
+    setFeedback(null);
+    try {
+      const result =
+        value === NOT_CARE
+          ? await manuscriptReviewApi.rejectSectionCandidate(reviewId, candidate.candidateId, false)
+          : await manuscriptReviewApi.confirmSectionCandidate(reviewId, candidate.candidateId, value as ManuscriptReviewSectionId, false);
+      setReview(result.review);
+    } catch (nextError: any) {
+      setError(nextError?.message || '섹션을 바꾸지 못했습니다.');
+    } finally {
+      setIsSubmittingCandidate(null);
+    }
+  };
 
   const handleConfirm = async (candidate: ManuscriptSectionCandidate, sectionId: ManuscriptReviewSectionId) => {
     if (!reviewId) return;
@@ -90,7 +169,7 @@ export default function ManuscriptReviewResultPage() {
     try {
       const result = await manuscriptReviewApi.confirmSectionCandidate(reviewId, candidate.candidateId, sectionId);
       setReview(result.review);
-      setFeedback('섹션 후보를 확정하고 CARE review 결과를 다시 계산했습니다.');
+      setFeedback('섹션을 확정하고 평가를 다시 계산했습니다.');
     } catch (nextError: any) {
       setError(nextError?.message || '섹션 후보를 확정하지 못했습니다.');
     } finally {
@@ -106,7 +185,7 @@ export default function ManuscriptReviewResultPage() {
     try {
       const result = await manuscriptReviewApi.rejectSectionCandidate(reviewId, candidate.candidateId);
       setReview(result.review);
-      setFeedback('해당 후보를 제외하고 CARE review 결과를 다시 계산했습니다.');
+      setFeedback('해당 부분을 빼고 평가를 다시 계산했습니다.');
     } catch (nextError: any) {
       setError(nextError?.message || '섹션 후보를 제외하지 못했습니다.');
     } finally {
@@ -122,9 +201,25 @@ export default function ManuscriptReviewResultPage() {
     try {
       const result = await manuscriptReviewApi.runReview(reviewId);
       setReview(result.review);
-      setFeedback('문서 검토를 다시 실행했습니다.');
+      setFeedback('지금의 섹션 지정으로 평가를 다시 했습니다.');
     } catch (nextError: any) {
       setError(nextError?.message || '문서 검토를 다시 실행하지 못했습니다.');
+    } finally {
+      setIsRerunning(false);
+    }
+  };
+
+  const handleRemap = async () => {
+    if (!reviewId) return;
+    if (!window.confirm('원고를 문장 내용으로 다시 나누고 평가도 다시 합니다. 손으로 바꾼 섹션 지정은 지워집니다. 계속할까요?')) return;
+    setIsRerunning(true);
+    setFeedback(null);
+    try {
+      const result = await manuscriptReviewApi.remapSections(reviewId);
+      setReview(result.review);
+      setFeedback('원고를 내용으로 다시 나누고 평가했습니다.');
+    } catch (nextError: any) {
+      setError(nextError?.message || '다시 나누지 못했습니다.');
     } finally {
       setIsRerunning(false);
     }
@@ -138,6 +233,10 @@ export default function ManuscriptReviewResultPage() {
     return <div className="manuscript-review-result-page manuscript-review-loading">{error || '검토 결과를 찾을 수 없습니다.'}</div>;
   }
 
+  const visibleRows = onlyFlagged
+    ? bodyRows.filter((row) => row.kind === 'segment' && row.candidate.needsUserConfirmation)
+    : bodyRows;
+
   return (
     <div className="manuscript-review-result-page">
       <div className="manuscript-review-result-container">
@@ -147,7 +246,10 @@ export default function ManuscriptReviewResultPage() {
               다른 Word 원고 업로드
             </button>
             <h1>{review.fileName}</h1>
-            <p>EMR evidence 생성 모드와 분리된 manuscript review mode입니다.</p>
+            <p>
+              올린 원고의 내용을 CARE 가이드라인의 섹션으로 나누고, 섹션별로 빠진 것을 점검합니다. 섹션 지정과 평가는 AI가 한
+              것이므로 최종 판단은 검토자가 합니다.
+            </p>
           </div>
           <button
             type="button"
@@ -155,7 +257,7 @@ export default function ManuscriptReviewResultPage() {
             onClick={() => void handleRerun()}
             disabled={isRerunning}
           >
-            {isRerunning ? '재검토 중...' : 'CARE 검토 다시 실행'}
+            {isRerunning ? '다시 평가하는 중...' : 'CARE 검토 다시 실행'}
           </button>
         </div>
 
@@ -164,24 +266,140 @@ export default function ManuscriptReviewResultPage() {
 
         <div className="manuscript-review-meta-grid">
           <div className="manuscript-review-meta-card">
-            <strong>sourceType</strong>
-            <span>{review.sourceType}</span>
+            <strong>섹션을 나눈 방식</strong>
+            <span>{contentMapped ? '문장 내용으로' : '소제목 글자로 (예전 방식)'}</span>
           </div>
           <div className="manuscript-review-meta-card">
-            <strong>parseStatus</strong>
-            <span>{review.parseStatus}</span>
+            <strong>판정한 문장·표</strong>
+            <span>{contentMapped ? `${review.sectionMapping?.unitCount ?? 0}개` : `${review.blocks.length}개 블록`}</span>
           </div>
           <div className="manuscript-review-meta-card">
-            <strong>block 수</strong>
-            <span>{review.blocks.length}</span>
+            <strong>확인을 권하는 부분</strong>
+            <span>{contentMapped ? `${flaggedCount}곳` : review.manualConfirmationRequired ? '있음' : '없음'}</span>
           </div>
           <div className="manuscript-review-meta-card">
-            <strong>수동 확인 필요</strong>
-            <span>{review.manualConfirmationRequired ? '예' : '아니오'}</span>
+            <strong>원고에서 못 찾은 섹션</strong>
+            <span>{SECTION_ORDER.filter((sectionId) => !coverage.get(sectionId)).length}개</span>
           </div>
         </div>
 
-        {pendingCandidates.length > 0 ? (
+        {!contentMapped ? (
+          <section className="manuscript-review-panel">
+            <div className="manuscript-review-panel-header">
+              <div>
+                <h2>이 리뷰는 소제목 글자만 보고 섹션을 나눴습니다</h2>
+                <p>
+                  {review.sectionMapping?.error
+                    ? `문장 내용으로 나누는 단계가 실패해 예전 방식으로 나눴습니다. (${review.sectionMapping.error})`
+                    : '"Case report"처럼 여러 섹션을 한데 담은 소제목 아래 내용은 한 섹션으로만 잡힙니다.'}{' '}
+                  문장 내용으로 다시 나누면 섹션별로 갈라집니다.
+                </p>
+              </div>
+              <button type="button" className="manuscript-review-secondary" disabled={isRerunning} onClick={() => void handleRemap()}>
+                내용으로 다시 나누기
+              </button>
+            </div>
+          </section>
+        ) : null}
+
+        {contentMapped ? (
+          <section className="manuscript-review-panel">
+            <div className="manuscript-review-panel-header">
+              <div>
+                <h2>원고 내용별 CARE 섹션</h2>
+                <p>
+                  원고를 문장 단위로 읽어 어느 섹션의 내용인지 붙였습니다. 틀린 곳은 왼쪽 선택 상자에서 바꿀 수 있습니다. 바꾼
+                  뒤에는 "CARE 검토 다시 실행"을 눌러야 아래 평가에 반영됩니다.
+                </p>
+              </div>
+              <label className="manuscript-review-toggle">
+                <input type="checkbox" checked={onlyFlagged} onChange={(event) => setOnlyFlagged(event.target.checked)} />
+                확인을 권하는 부분만 ({flaggedCount})
+              </label>
+            </div>
+
+            <div className="manuscript-review-coverage">
+              {SECTION_ORDER.map((sectionId) => {
+                const count = coverage.get(sectionId) || 0;
+                const [background, color] = SECTION_COLORS[sectionId];
+                return (
+                  <span
+                    key={sectionId}
+                    className={`manuscript-review-coverage-chip${count === 0 ? ' is-missing' : ''}`}
+                    style={count === 0 ? undefined : { background, color }}
+                  >
+                    {SECTION_LABELS[sectionId]} {count === 0 ? '없음' : `${count}곳`}
+                  </span>
+                );
+              })}
+            </div>
+
+            {reviewOutdated ? (
+              <div className="manuscript-review-outdated">
+                섹션 지정을 바꿨습니다. 아래 섹션별 평가는 바꾸기 전 기준입니다. 다 바꾼 뒤 "CARE 검토 다시 실행"을 눌러 주세요.
+              </div>
+            ) : null}
+
+            <div className="manuscript-review-body">
+              {visibleRows.length === 0 ? <p className="manuscript-review-empty">보여 줄 부분이 없습니다.</p> : null}
+              {visibleRows.map((row) => {
+                if (row.kind === 'heading') {
+                  return (
+                    <div key={row.key} className="manuscript-review-body-heading">
+                      {row.text}
+                    </div>
+                  );
+                }
+                const candidate = row.candidate;
+                const sectionId = currentSection(candidate);
+                const colors = sectionId ? SECTION_COLORS[sectionId] : null;
+                const value = sectionId || (candidate.status === 'PENDING' ? '' : NOT_CARE);
+                return (
+                  <div
+                    key={row.key}
+                    className={`manuscript-review-segment${candidate.needsUserConfirmation ? ' is-flagged' : ''}${
+                      !sectionId ? ' is-other' : ''
+                    }`}
+                  >
+                    <div className="manuscript-review-segment-side">
+                      <select
+                        value={value}
+                        disabled={isSubmittingCandidate === candidate.candidateId}
+                        onChange={(event) => void handleAssign(candidate, event.target.value)}
+                        style={colors ? { background: colors[0], color: colors[1], borderColor: colors[0] } : undefined}
+                        aria-label="이 부분의 CARE 섹션"
+                      >
+                        {candidate.status === 'PENDING' ? <option value="">섹션 고르기</option> : null}
+                        {SECTION_ORDER.map((id) => (
+                          <option key={id} value={id}>
+                            {SECTION_LABELS[id]}
+                          </option>
+                        ))}
+                        <option value={NOT_CARE}>CARE 본문 아님</option>
+                      </select>
+                      {candidate.needsUserConfirmation ? <span className="manuscript-review-flag">확인 권장</span> : null}
+                      {candidate.matchBasis === 'manual' ? <span className="manuscript-review-manual">직접 지정</span> : null}
+                      {candidate.alternativeSection && candidate.alternativeSection !== sectionId ? (
+                        <button
+                          type="button"
+                          className="manuscript-review-alt"
+                          disabled={isSubmittingCandidate === candidate.candidateId}
+                          onClick={() => void handleAssign(candidate, candidate.alternativeSection as string)}
+                          title="이 섹션으로 바꾸기"
+                        >
+                          또는 {SECTION_LABELS[candidate.alternativeSection]}
+                        </button>
+                      ) : null}
+                    </div>
+                    <div className="manuscript-review-segment-text">{candidate.detectedText}</div>
+                  </div>
+                );
+              })}
+            </div>
+          </section>
+        ) : null}
+
+        {!contentMapped && pendingCandidates.length > 0 ? (
           <section className="manuscript-review-panel">
             <div className="manuscript-review-panel-header">
               <div>
@@ -195,9 +413,7 @@ export default function ManuscriptReviewResultPage() {
                 <div key={candidate.candidateId} className="manuscript-review-candidate-card">
                   <div className="manuscript-review-candidate-top">
                     <strong>{candidate.headingText || `문단 후보 ${candidate.candidateId}`}</strong>
-                    <span className="manuscript-review-confidence">
-                      confidence {candidate.confidence.toFixed(2)}
-                    </span>
+                    <span className="manuscript-review-confidence">확신도 {candidate.confidence.toFixed(2)}</span>
                   </div>
                   <pre className="manuscript-review-detected-text">{candidate.detectedText}</pre>
                   <div className="manuscript-review-chip-row">
@@ -232,8 +448,8 @@ export default function ManuscriptReviewResultPage() {
         <section className="manuscript-review-panel">
           <div className="manuscript-review-panel-header">
             <div>
-              <h2>CARE 섹션별 completeness review</h2>
-              <p>detected text, adequacy, missing items, depth issues, suggested questions를 함께 표시합니다.</p>
+              <h2>CARE 섹션별 점검</h2>
+              <p>섹션마다 원고에서 찾은 내용, 충분한지에 대한 판정, 빠진 항목, 보완용 질문을 보여 줍니다.</p>
             </div>
           </div>
 
@@ -246,23 +462,22 @@ export default function ManuscriptReviewResultPage() {
                     <div className="manuscript-review-inline-meta">
                       <span>{getStatusLabel(section.assessmentStatus)}</span>
                       <span>{getAdequacyLabel(section.adequacy)}</span>
-                      <span>confidence {section.confidence.toFixed(2)}</span>
                     </div>
                   </div>
                 </div>
 
                 <div className="manuscript-review-field">
-                  <strong>detected text</strong>
-                  <pre>{renderClinicalAnonymizedText(section.detectedText) || '감지된 텍스트 없음'}</pre>
+                  <strong>원고에서 찾은 내용</strong>
+                  <pre>{renderClinicalAnonymizedText(section.detectedText) || '원고에서 이 섹션의 내용을 찾지 못했습니다.'}</pre>
                 </div>
 
                 <div className="manuscript-review-field">
-                  <strong>summary</strong>
+                  <strong>평가 요약</strong>
                   <p>{renderClinicalAnonymizedText(section.summary)}</p>
                 </div>
 
                 <div className="manuscript-review-field">
-                  <strong>missing items</strong>
+                  <strong>빠진 항목</strong>
                   {section.missingItems.length > 0 ? (
                     <ul>
                       {section.missingItems.map((item, index) => (
@@ -270,12 +485,12 @@ export default function ManuscriptReviewResultPage() {
                       ))}
                     </ul>
                   ) : (
-                    <p>추가 누락 항목 없음</p>
+                    <p>빠진 항목 없음</p>
                   )}
                 </div>
 
                 <div className="manuscript-review-field">
-                  <strong>depth issues</strong>
+                  <strong>깊이가 부족한 부분</strong>
                   {section.depthIssues.length > 0 ? (
                     <ul>
                       {section.depthIssues.map((item, index) => (
@@ -283,12 +498,12 @@ export default function ManuscriptReviewResultPage() {
                       ))}
                     </ul>
                   ) : (
-                    <p>깊이 문제 없음</p>
+                    <p>없음</p>
                   )}
                 </div>
 
                 <div className="manuscript-review-field">
-                  <strong>suggested questions</strong>
+                  <strong>보완용 질문</strong>
                   {section.suggestedQuestions.length > 0 ? (
                     <ul>
                       {section.suggestedQuestions.map((item, index) => (
@@ -296,7 +511,7 @@ export default function ManuscriptReviewResultPage() {
                       ))}
                     </ul>
                   ) : (
-                    <p>제안 질문 없음</p>
+                    <p>없음</p>
                   )}
                 </div>
               </article>

@@ -106,6 +106,8 @@ const ManuscriptReviewSchema = new mongoose.Schema(
     rawHtml: { type: String, default: '' },
     blocks: { type: Array, default: [] },
     sectionCandidates: { type: Array, default: [] },
+    // 섹션을 어떻게 나눴는지 (내용 기반 / 소제목 기반). manuscriptReview/contentMapper.ts
+    sectionMapping: { type: Object, default: null },
     sectionTextsBySection: { type: Object, default: {} },
     reviewResults: { type: Object, default: null },
     manualConfirmationRequired: { type: Boolean, default: false },

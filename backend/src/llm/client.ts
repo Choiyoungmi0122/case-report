@@ -64,7 +64,9 @@ export const CHAIN_LIMITS: Record<string, ChainLimits> = {
   'SW-V1': { timeoutMs: 180_000, maxOutputTokens: 4_000 },
   'SW-V2': { timeoutMs: 180_000, maxOutputTokens: 4_000 },
   'SW-V3': { timeoutMs: 90_000, maxOutputTokens: 1_000 },
-  TERMINOLOGY: { timeoutMs: 30_000, maxOutputTokens: 1_000 }
+  TERMINOLOGY: { timeoutMs: 30_000, maxOutputTokens: 1_000 },
+  // 원고 리뷰의 내용 기반 섹션 분류: 문장 120개까지의 판정 목록(문장당 30토큰 안팎) (2026-11-30)
+  'MR-SEC': { timeoutMs: 180_000, maxOutputTokens: 8_000 }
 };
 
 export function resolveChainLimits(label: string | undefined): ChainLimits {
