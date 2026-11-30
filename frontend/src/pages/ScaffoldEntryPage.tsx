@@ -1,11 +1,15 @@
 import CaseInputPage from './CaseInputPage';
 import { useNavigate } from 'react-router-dom';
+import { useAuth } from '../auth/AuthContext';
 
 export default function ScaffoldEntryPage() {
   const navigate = useNavigate();
+  const { user } = useAuth();
 
   return (
     <>
+      {/* 실험 화면은 관리자만 연다. 안내 띠도 관리자에게만 보인다. */}
+      {user?.role === 'admin' ? (
       <div
         style={{
           position: 'sticky',
@@ -49,6 +53,7 @@ export default function ScaffoldEntryPage() {
           </button>
         </div>
       </div>
+      ) : null}
       <CaseInputPage mode="scaffold" />
     </>
   );

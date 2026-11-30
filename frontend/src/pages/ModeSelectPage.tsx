@@ -1,6 +1,7 @@
 import type { CSSProperties } from 'react';
 import { useNavigate } from 'react-router-dom';
 import AccountBar from '../components/AccountBar';
+import { useAuth } from '../auth/AuthContext';
 
 const cardStyle: CSSProperties = {
   border: '1px solid #e2e5ea',
@@ -45,6 +46,9 @@ const buttonStyleBase: CSSProperties = {
 
 export default function ModeSelectPage() {
   const navigate = useNavigate();
+  const { user } = useAuth();
+  // 실험용 화면과 실험번호 조회는 관리자에게만 보인다(서버도 관리자만 받는다).
+  const isAdmin = user?.role === 'admin';
 
   return (
     <div
@@ -62,6 +66,11 @@ export default function ModeSelectPage() {
             사용할 작업 방식을 선택해 주세요. Scaffold는 교육과 자기 점검 중심, Write는 AI 작성 지원 중심으로 진행됩니다.
             일반 Scaffold와 Write는 로그인한 회원만 쓸 수 있습니다.
           </p>
+          {!user ? (
+            <p style={{ fontSize: 13, lineHeight: 1.6, color: '#6b7280', margin: '6px 0 0' }}>
+              실험용 화면과 실험번호 조회는 관리자로 로그인하면 보입니다.
+            </p>
+          ) : null}
         </div>
 
         <div
@@ -92,6 +101,8 @@ export default function ModeSelectPage() {
             >
               일반 Scaffold 시작
             </button>
+            {isAdmin ? (
+            <>
             <button
               type="button"
               onClick={() => navigate('/study/scaffold')}
@@ -124,6 +135,8 @@ export default function ModeSelectPage() {
             >
               실험용 Scaffold V2 시작
             </button>
+            </>
+            ) : null}
           </section>
 
           <section style={cardStyle}>
@@ -140,6 +153,7 @@ export default function ModeSelectPage() {
               <li>최종 원고 생성</li>
               <li>Word export</li>
             </ul>
+            {isAdmin ? (
             <button
               type="button"
               onClick={() => navigate('/study/write')}
@@ -156,6 +170,7 @@ export default function ModeSelectPage() {
             >
               실험용 Write 시작
             </button>
+            ) : null}
             <button
               type="button"
               onClick={() => navigate('/write')}
@@ -165,6 +180,7 @@ export default function ModeSelectPage() {
             </button>
           </section>
 
+          {isAdmin ? (
           <section style={cardStyle}>
             <div>
               <div style={tagStyle}>Research</div>
@@ -187,6 +203,7 @@ export default function ModeSelectPage() {
               실험번호 조회
             </button>
           </section>
+          ) : null}
         </div>
       </div>
     </div>

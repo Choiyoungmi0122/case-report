@@ -55,6 +55,7 @@ router.get('/cases/by-experiment-code/:experimentCode', async (req: Request, res
     if (!caseData) {
       return res.status(404).json({ error: 'Case not found', experimentCode });
     }
+    // 이 경로는 관문(auth/caseAccess.ts)에서 관리자만 지나온다. 아래 확인은 라우터만 따로 올려 쓸 때를 위한 것이다:
     // 회원의 사례(주인 있음)는 실험번호 조회로 열리지 않는다. 주인과 관리자만.
     const ownerId = (caseData as any).ownerId;
     if (ownerId) {

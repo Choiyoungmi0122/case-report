@@ -3,6 +3,7 @@ import multer from 'multer';
 import { randomUUID } from 'crypto';
 import { performance } from 'node:perf_hooks';
 import { CaseModel } from '../models/caseModel';
+import { isResearchSessionCreate } from '../auth/caseAccess';
 import { getAuthUser, sendAuthRequired } from '../auth/session';
 import {
   Visit,
@@ -2085,8 +2086,8 @@ router.get('/', async (req: Request, res: Response) => {
       modeQuery === 'write' || modeQuery === 'scaffold'
         ? (modeQuery as CaseMode)
         : undefined;
-    // scope=mine: 로그인한 회원 자신의 사례. 그 밖(실험 화면): 주인 없는 사례만, 전과 같이 로그인 없이.
-    // 회원의 사례는 이 목록으로 남에게 나가지 않는다.
+    // scope=mine: 로그인한 회원 자신의 사례. 그 밖(실험 화면): 주인 없는 사례만이고,
+    // 관리자만 받는다(관문 auth/caseAccess.ts). 회원의 사례는 이 목록으로 남에게 나가지 않는다.
     if (req.query.scope === 'mine') {
       const authUser = getAuthUser(req);
       if (!authUser) return sendAuthRequired(res);
@@ -2263,12 +2264,6 @@ function isStudyWriteCreate(body: any): boolean {
   return typeof sessionId === 'string' && sessionId.trim().length > 0;
 }
 
-/** 연구 세션에서 만드는 사례인가(모드와 상관없이): 실험번호 화면이 세션 id 를 달아 보낸다. */
-function isResearchSessionCreate(body: any): boolean {
-  const sessionId = body?.metadata?.sessionId;
-  return (typeof sessionId === 'string' && sessionId.trim().length > 0) || body?.metadata?.studyConfig?.studyMode === true;
-}
-
 router.post('/', async (req: Request, res: Response) => {
   try {
     const { visits, title, metadata } = req.body;
@@ -2284,7 +2279,8 @@ router.post('/', async (req: Request, res: Response) => {
       return res.status(400).json({ error: 'visits array is required' });
     }
 
-    // 연구 세션(실험번호 화면)에서 만드는 사례는 전처럼 로그인 없이 만들고 주인을 두지 않는다.
+    // 연구 세션(실험번호 화면)에서 만드는 사례에는 주인을 두지 않는다. 관리자만 만들 수 있고,
+    // 그 확인은 관문(auth/caseAccess.ts)이 한다.
     // 그 밖의 사례(일반 Write·일반 Scaffold)는 로그인한 회원만 만들 수 있고, 그 회원이 주인이 된다.
     const authUser = getAuthUser(req);
     const researchCreate = isResearchSessionCreate(req.body);

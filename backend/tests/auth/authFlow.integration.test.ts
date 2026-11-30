@@ -1,5 +1,5 @@
 /**
- * 회원가입 → 이메일 인증 → 관리자 승인 → 로그인, 그리고 사례 주인 구분(2026-11-30).
+ * 회원가입 → 이메일 인증 → 관리자 승인 → 로그인, 사례 주인 구분, 실험 경로는 관리자만(2026-11-30).
  *
  * 실제 MongoDB 를 쓴다(연구 DB 가 아니라 이름 뒤에 _auth_integration_test 를 붙인 DB). 끝나면 그 DB 를 지운다.
  * 메일은 보내지 않고 가로챈다. LLM 은 부르지 않는다.
@@ -28,10 +28,11 @@ async function run() {
     { CaseModel, initDatabase },
     { default: casesRouter },
     { default: researchRouter },
+    { default: studyWriteRouter },
     { default: authRouter },
     { default: adminRouter },
     { attachAuth },
-    { caseAccessGate },
+    { mountAccessGates },
     { __setMailSenderForTests },
     { UserModel },
     { hashPassword, newId, verifyPassword },
@@ -41,6 +42,7 @@ async function run() {
     import('../../src/db/schema'),
     import('../../src/routes/cases'),
     import('../../src/routes/research'),
+    import('../../src/routes/studyWrite'),
     import('../../src/routes/auth'),
     import('../../src/routes/admin'),
     import('../../src/auth/session'),
@@ -87,9 +89,10 @@ async function run() {
   app.use('/api', attachAuth);
   app.use('/api/auth', authRouter);
   app.use('/api/admin', adminRouter);
-  app.use('/api/cases', caseAccessGate);
+  mountAccessGates(app);
   app.use('/api/cases', casesRouter);
   app.use('/api/research', researchRouter);
+  app.use('/api/study-write', studyWriteRouter);
   const server = app.listen(0, '127.0.0.1');
   await new Promise<void>((resolve) => server.once('listening', () => resolve()));
   const baseUrl = `http://127.0.0.1:${(server.address() as AddressInfo).port}/api`;
@@ -254,41 +257,79 @@ async function run() {
     assert.deepEqual(aliceList.data.cases.map((item: any) => item.id), [caseId]);
     assert.equal((await bob('GET', '/cases?scope=mine')).data.cases.length, 0);
     assert.equal((await anonymous('GET', '/cases?scope=mine')).status, 401);
-    // 실험 화면이 쓰는 목록(로그인 없음)에는 회원 사례가 나오지 않는다
-    const openList = await anonymous('GET', '/cases');
-    assert.equal(openList.status, 200);
-    assert.equal(openList.data.cases.some((item: any) => item.id === caseId), false);
-    assert.equal((await bob('GET', '/cases')).data.cases.some((item: any) => item.id === caseId), false);
+    // 없는 사례는 404 (관문이 권한 오류로 바꾸지 않는다)
+    assert.equal((await alice('GET', '/cases/case_does_not_exist')).status, 404);
 
-    // 실험번호 조회로도 회원 사례는 열리지 않는다
+    // ---------------------------------------------------------------- 실험 경로는 관리자만
+    // 주인 없는 사례 목록(실험 화면용)
+    const anonymousOpenList = await anonymous('GET', '/cases');
+    assert.equal(anonymousOpenList.status, 401);
+    assert.equal(anonymousOpenList.data.code, 'AUTH_REQUIRED');
+    assert.equal((await bob('GET', '/cases')).status, 403);
+    assert.equal((await bob('GET', '/cases?mode=scaffold')).status, 403);
+    const adminOpenList = await admin('GET', '/cases');
+    assert.equal(adminOpenList.status, 200);
+    assert.equal(adminOpenList.data.cases.some((item: any) => item.id === caseId), false, '회원 사례는 실험 화면 목록에 나오지 않는다');
+
+    // 실험번호 조회
     const code = caseDoc.experiment_code;
-    assert.equal((await anonymous('GET', `/research/cases/by-experiment-code/${code}`)).status, 404);
-    assert.equal((await bob('GET', `/research/cases/by-experiment-code/${code}`)).status, 404);
+    assert.equal((await anonymous('GET', `/research/cases/by-experiment-code/${code}`)).status, 401);
+    assert.equal((await bob('GET', `/research/cases/by-experiment-code/${code}`)).status, 403);
+    assert.equal((await alice('GET', `/research/cases/by-experiment-code/${code}`)).status, 403);
     assert.equal((await admin('GET', `/research/cases/by-experiment-code/${code}`)).status, 200);
 
-    // ---------------------------------------------------------------- 실험 사례는 전과 같다(로그인 없음, 주인 없음)
-    const studyCreated = await anonymous('POST', '/cases', {
+    // 실험 사례 본문, 실험용 Write 경로
+    assert.equal((await anonymous('GET', '/cases/study/template')).status, 401);
+    assert.equal((await alice('GET', '/cases/study/template')).status, 403);
+    assert.equal((await admin('GET', '/cases/study/template')).status, 200);
+    assert.equal((await anonymous('POST', '/cases/study/start', { mode: 'scaffold', experimentCode: 'AUTHTEST-09' })).status, 401);
+    assert.equal((await anonymous('GET', '/study-write/presets')).status, 401);
+    assert.equal((await alice('GET', '/study-write/presets')).status, 403);
+    assert.equal((await admin('GET', '/study-write/presets')).status, 200);
+
+    // 연구 세션 사례 만들기: 관리자만, 주인은 붙지 않는다
+    const studyBody = (experimentCode: string) => ({
       visits,
       mode: 'scaffold',
       title: '실험 사례',
-      experimentCode: 'AUTHTEST-01',
-      metadata: { sessionId: 'session_authtest_01', participantCode: 'AUTHTEST-01', experimentCode: 'AUTHTEST-01' }
+      experimentCode,
+      metadata: { sessionId: `session_${experimentCode}`, participantCode: experimentCode, experimentCode }
     });
+    const anonymousStudyCreate = await anonymous('POST', '/cases', studyBody('AUTHTEST-01'));
+    assert.equal(anonymousStudyCreate.status, 401);
+    assert.equal(anonymousStudyCreate.data.code, 'AUTH_REQUIRED');
+    assert.equal((await alice('POST', '/cases', studyBody('AUTHTEST-01'))).status, 403);
+    assert.equal(await CaseModel.countDocuments({ experiment_code: 'AUTHTEST-01' }), 0);
+
+    const studyCreated = await admin('POST', '/cases', studyBody('AUTHTEST-01'));
     assert.equal(studyCreated.status, 200);
     const studyCaseId = studyCreated.data.caseId;
     assert.equal(((await CaseModel.findOne({ id: studyCaseId }).lean().exec()) as any).ownerId ?? null, null);
-    assert.equal((await anonymous('GET', `/cases/${studyCaseId}`)).status, 200);
-    assert.equal((await anonymous('PATCH', `/cases/${studyCaseId}/title`, { title: '실험 사례 2' })).status, 200);
-    assert.equal((await anonymous('GET', '/cases?mode=scaffold')).data.cases.some((item: any) => item.id === studyCaseId), true);
-    assert.equal((await anonymous('GET', '/research/cases/by-experiment-code/AUTHTEST-01')).status, 200);
-    // 로그인한 회원이 실험 화면에서 만들어도 주인이 붙지 않는다
-    const studyByMember = await alice('POST', '/cases', {
+
+    // 주인 없는 사례(실험 사례): 관리자만 열고 고친다
+    assert.equal((await anonymous('GET', `/cases/${studyCaseId}`)).status, 401);
+    assert.equal((await alice('GET', `/cases/${studyCaseId}`)).status, 403);
+    assert.equal((await alice('PATCH', `/cases/${studyCaseId}/title`, { title: '회원이 바꿈' })).status, 403);
+    assert.equal((await anonymous('PATCH', `/cases/${studyCaseId}/title`, { title: '익명이 바꿈' })).status, 401);
+    assert.equal((await admin('GET', `/cases/${studyCaseId}`)).status, 200);
+    assert.equal((await admin('PATCH', `/cases/${studyCaseId}/title`, { title: '실험 사례 2' })).status, 200);
+    assert.equal(((await CaseModel.findOne({ id: studyCaseId }).lean().exec()) as any).title, '실험 사례 2');
+    assert.equal((await admin('GET', '/cases?mode=scaffold')).data.cases.some((item: any) => item.id === studyCaseId), true);
+    assert.equal((await admin('GET', '/research/cases/by-experiment-code/AUTHTEST-01')).status, 200);
+    assert.equal((await anonymous('GET', '/research/cases/by-experiment-code/AUTHTEST-01')).status, 401);
+
+    // 로그인 도입 전에 만든 사례(주인 칸 자체가 없음)도 관리자만 연다
+    await CaseModel.collection.insertOne({
+      id: 'case_legacy_authtest',
+      experiment_code: 'AUTHTEST-LEGACY',
+      mode: 'write',
+      title: '예전 사례',
       visits,
-      mode: 'scaffold',
-      experimentCode: 'AUTHTEST-02',
-      metadata: { sessionId: 'session_authtest_02', participantCode: 'AUTHTEST-02', experimentCode: 'AUTHTEST-02' }
+      createdAt: new Date()
     });
-    assert.equal(((await CaseModel.findOne({ id: studyByMember.data.caseId }).lean().exec()) as any).ownerId ?? null, null);
+    assert.equal((await anonymous('GET', '/cases/case_legacy_authtest')).status, 401);
+    assert.equal((await alice('GET', '/cases/case_legacy_authtest')).status, 403);
+    assert.equal((await admin('GET', '/cases/case_legacy_authtest')).status, 200);
 
     // ---------------------------------------------------------------- 관리자 열람
     const refreshedMembers = await admin('GET', '/admin/users');

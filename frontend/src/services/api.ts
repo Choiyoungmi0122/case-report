@@ -1444,7 +1444,7 @@ export const caseApi = {
 
   /**
    * scope 'mine': 로그인한 회원 자신의 사례(로그인 필요).
-   * 주지 않으면 실험 화면용 목록(주인 없는 사례, 로그인 없이)이다.
+   * 주지 않으면 실험 화면용 목록(주인 없는 사례)이고, 관리자만 받는다.
    */
   getAllCases: async (mode?: CaseMode, scope?: 'mine') => {
     const response = await api.get<{ cases: Case[] }>('/cases', {

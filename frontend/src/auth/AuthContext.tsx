@@ -5,7 +5,7 @@ import { authApi, AuthUser } from '../services/api';
 
 /**
  * 로그인 상태. 세션은 서버가 준 httpOnly 쿠키에 있고, 화면은 /auth/me 로 누구인지만 묻는다.
- * 실험 화면(/study/*)은 로그인을 쓰지 않는다.
+ * 실험 화면(/study/*, /research/history)은 관리자만 연다(App.tsx).
  */
 interface AuthState {
   user: AuthUser | null;

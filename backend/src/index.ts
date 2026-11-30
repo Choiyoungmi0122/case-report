@@ -15,7 +15,7 @@ import studyWriteRouter from './routes/studyWrite';
 import { usageContextMiddleware } from './llm/usageContext';
 import adminRouter from './routes/admin';
 import authRouter from './routes/auth';
-import { caseAccessGate } from './auth/caseAccess';
+import { mountAccessGates } from './auth/caseAccess';
 import { attachAuth } from './auth/session';
 
 const app = express();
@@ -66,12 +66,12 @@ app.use('/api', (req, res, next) => {
 // LLM 사용량 기록에 사례 id 를 남긴다 (세션별 비용 집계용, llm/usageContext.ts)
 app.use('/api', usageContextMiddleware);
 
-// 로그인: 쿠키가 있으면 회원을 붙이고(막지는 않음), 주인 있는 사례는 주인·관리자만 지나가게 한다.
+// 로그인: 쿠키가 있으면 회원을 붙인다(막지는 않음). 관문이 주인 있는 사례는 주인·관리자만,
+// 실험 경로와 주인 없는 사례는 관리자만 지나가게 한다(auth/caseAccess.ts).
 app.use('/api', attachAuth);
 app.use('/api/auth', authRouter);
 app.use('/api/admin', adminRouter);
-app.use('/api/cases', caseAccessGate);
-app.use('/api/study-write/cases', caseAccessGate);
+mountAccessGates(app);
 
 app.use('/api/cases', casesRouter);
 app.use('/api/cases', sectionsRouter);
