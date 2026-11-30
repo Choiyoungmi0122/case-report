@@ -74,6 +74,10 @@ export default function PasswordResetPage() {
             <p className="auth-lead" style={{ margin: 0 }}>
               <strong>{email}</strong> 이 가입된 주소라면 6자리 코드를 보냈습니다. 코드와 새 비밀번호를 입력해 주세요.
             </p>
+            <div className="auth-spam-tip">
+              <strong>메일이 보이지 않으면 스팸함을 확인해 주세요.</strong>
+              <span>제목은 "[증례보고 작성 도구] 비밀번호 재설정 코드"로 시작합니다.</span>
+            </div>
             <label className="auth-field">
               재설정 코드
               <input

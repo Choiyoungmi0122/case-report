@@ -145,6 +145,24 @@
   line-height: 1.6;
 }
 
+/* 인증 코드 화면의 스팸함 안내 */
+.auth-spam-tip {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 10px 12px;
+  border-radius: 6px;
+  background: var(--warning-soft);
+  border: 1px solid var(--warning-border);
+  color: var(--warning-text);
+  font-size: 13px;
+  line-height: 1.6;
+}
+
+.auth-spam-tip strong {
+  font-size: 14px;
+}
+
 .auth-links {
   margin-top: 18px;
   display: flex;

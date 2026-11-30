@@ -199,9 +199,15 @@ export default function SignupPage() {
         {step === 'code' ? (
           <form className="auth-form" onSubmit={handleVerify}>
             <p className="auth-lead" style={{ margin: 0 }}>
-              <strong>{email}</strong> 로 보낸 6자리 코드를 입력해 주세요. 코드는 {codeMinutes}분 동안 쓸 수 있습니다. 메일이
-              보이지 않으면 스팸함도 확인해 주세요.
+              <strong>{email}</strong> 로 보낸 6자리 코드를 입력해 주세요. 코드는 {codeMinutes}분 동안 쓸 수 있습니다.
             </p>
+            <div className="auth-spam-tip">
+              <strong>메일이 보이지 않으면 스팸함을 확인해 주세요.</strong>
+              <span>
+                제목은 "[증례보고 작성 도구] 회원가입 이메일 인증 코드"로 시작합니다. 스팸함에 있으면 "스팸 아님"으로
+                표시해 두면 다음 메일(승인 안내)은 받은편지함으로 옵니다.
+              </span>
+            </div>
             <label className="auth-field">
               인증 코드
               <input
