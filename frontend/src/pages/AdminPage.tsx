@@ -28,6 +28,81 @@ function sectionLabel(sectionId: string) {
   return SECTION_NAMES[sectionId] || sectionId;
 }
 
+const ACTIVITY_LABELS: Record<string, string> = {
+  interview_start: '질의응답 시작',
+  interview_answer: '질의응답 답변',
+  interview_next_round: '다음 회차 질문 생성 (AI)',
+  interview_finish: '질의응답 마침',
+  drafts_generate_requested: '초안 생성 요청',
+  draft_generated: '초안 생성 (AI)',
+  revise: '채팅 수정 (AI)',
+  review_after_edit: '직접 수정 후 전체 점검 (AI)',
+  regenerate_title: '제목 다시 만들기 (AI)',
+  regenerate_keywords: '핵심 단어 다시 고르기 (AI)',
+  chat_answer: '채팅 질문에 답변 (AI 반영)',
+  chat_question: '채팅 질문 받기 (AI)',
+  chat_question_skip: '채팅 질문 건너뜀',
+  manual_edit: '직접 편집',
+  care_check: 'CARE 점검 다시 (AI)',
+  care_question: 'CARE 항목 질문 (AI)',
+  care_info: 'CARE 항목 답변',
+  ai_manuscript_check: 'AI 원고 검사',
+  attachment_upload: '표·그림 올리기',
+  attachment_caption: '표·그림 제목 고침',
+  attachment_delete: '표·그림 지움',
+  date_anchor: '첫 기록일 설정',
+  answers_locked: '답 수정 잠금',
+  submitted: '작성 마침',
+  export_docx: 'Word 내려받기'
+};
+
+const DRAFT_SOURCE_LABELS: Record<string, string> = {
+  answers: '질의응답 반영 (AI)',
+  answers_edited: '답 수정 뒤 다시 씀 (AI)',
+  revise: '채팅 지시로 고침 (AI)',
+  manual: '직접 편집'
+};
+
+/** 작업 내역 한 줄의 요약: 사용자가 보낸 것과 AI 가 돌려준 것 */
+function activitySummary(item: { type: string; request: any; result: any; error: string | null }): string[] {
+  const lines: string[] = [];
+  const request = item.request || {};
+  const result = item.result || {};
+  if (item.error) lines.push(`오류: ${item.error}`);
+  if (request.question) lines.push(`질문: ${request.question}`);
+  if (request.answer) lines.push(`답: ${request.answer}`);
+  if (request.skipped || request.deferred) {
+    const reasons: Record<string, string> = { not_in_record: '기록 없음', cannot_confirm: '확인할 수 없음', needs_follow_up: '추후 확인 필요' };
+    lines.push(`답하지 않음 (${request.deferred ? '보류' : reasons[String(request.skipReason || '')] || '건너뜀'})`);
+  }
+  if (request.selectedText) lines.push(`고른 부분: ${request.selectedText}`);
+  if (request.instruction) lines.push(`지시: ${request.instruction}`);
+  if (request.chatAnswer?.answer) lines.push(`답: ${request.chatAnswer.answer}`);
+  if (request.fileName) lines.push(`파일: ${request.fileName}${request.caption ? ` · 제목: ${request.caption}` : ''}`);
+  if (item.type === 'attachment_caption' && request.caption) lines.push(`제목: ${request.caption}`);
+  if (request.code) lines.push(`CARE 항목: ${request.code}`);
+  if (Array.isArray(result.questions)) result.questions.forEach((q: any) => lines.push(`새 질문: ${q.text}`));
+  if (result.question) lines.push(`AI 질문: ${result.question}`);
+  if (result.reply) lines.push(`AI: ${result.reply}`);
+  if (typeof result.changed === 'boolean') lines.push(result.changed ? `본문 바뀜 → 버전 ${result.version}` : '본문 그대로');
+  if (item.type === 'manual_edit' || item.type === 'draft_generated') {
+    if (result.version) lines.push(`버전 ${result.version}`);
+  }
+  if (item.type === 'ai_manuscript_check') {
+    const count = Array.isArray(result.findings) ? result.findings.length : null;
+    if (count !== null) lines.push(`찾은 것 ${count}건`);
+  }
+  if (item.type === 'care_check' && Array.isArray(result.items)) {
+    lines.push(`항목 ${result.items.length}개: ${result.items.map((entry: any) => `${entry.code} ${entry.status}`).join(', ')}`);
+  }
+  return lines;
+}
+
+/** 작업 내역에 실린 본문(직접 편집한 글, AI 가 쓴 글) */
+function activityText(item: { request: any; result: any }): string {
+  return String(item.result?.draftText || item.request?.draftText || '');
+}
+
 function saveBlob(blob: Blob, fileName: string) {
   const url = URL.createObjectURL(blob);
   const link = document.createElement('a');
@@ -365,6 +440,59 @@ export default function AdminPage() {
                         </div>
                       ))
                     )}
+                  </>
+                ) : null}
+
+                {caseDetail.flow && caseDetail.flow.draftHistory.length > 0 ? (
+                  <>
+                    <h4>초안 버전 (수정·AI 재생성 내역)</h4>
+                    {caseDetail.flow.draftHistory.map((entry) => (
+                      <div key={entry.sectionId} className="admin-qna-group">
+                        <div className="admin-visit-title">
+                          {sectionLabel(entry.sectionId)} · {entry.versions.length}개 버전
+                        </div>
+                        {entry.versions.map((version) => (
+                          <details key={version.version} className="admin-qna admin-version">
+                            <summary>
+                              버전 {version.version} · {DRAFT_SOURCE_LABELS[version.source] || version.source}
+                              {version.at ? ` · ${formatDate(version.at)}` : ''}
+                              {version.instruction ? ` · 지시: ${version.instruction}` : ''}
+                            </summary>
+                            {version.changeSummary ? <div className="admin-sub">AI 설명: {version.changeSummary}</div> : null}
+                            <pre>{version.text}</pre>
+                          </details>
+                        ))}
+                      </div>
+                    ))}
+                  </>
+                ) : null}
+
+                {caseDetail.activity && caseDetail.activity.length > 0 ? (
+                  <>
+                    <h4>작업 내역 (시간순, {caseDetail.activity.length}건)</h4>
+                    <div className="admin-qna-group">
+                      {caseDetail.activity.map((item, index) => (
+                        <div key={index} className="admin-qna">
+                          <div className="admin-qna-q">
+                            <span>{item.at ? formatDate(item.at) : ''}</span>
+                            <strong>{ACTIVITY_LABELS[item.type] || item.type}</strong>
+                            {item.sectionId ? ` · ${sectionLabel(item.sectionId)}` : ''}
+                            {!item.ok ? ' · 실패' : ''}
+                          </div>
+                          {activitySummary(item).map((line, lineIndex) => (
+                            <div key={lineIndex} className="admin-qna-a">
+                              {line}
+                            </div>
+                          ))}
+                          {activityText(item) ? (
+                            <details className="admin-version">
+                              <summary>본문 보기</summary>
+                              <pre>{activityText(item)}</pre>
+                            </details>
+                          ) : null}
+                        </div>
+                      ))}
+                    </div>
                   </>
                 ) : null}
 

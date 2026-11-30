@@ -8,6 +8,11 @@
 - 자기 세트의 파일만 고치고, 고친 체인의 버전을 `backend/src/llm/promptRegistry.ts`에서 올린다(일반 Write 는 `CHAIN*`·`REVIEW`, Scaffold 는 `SCAFFOLD_*`).
 - 공유 코드(`llm/client.ts`, `llm/schemas/`, `llm/chains.ts`, `questions/questionState.ts`, `config/careSectionRubric.ts`, `deid/`, `rag/` 매칭 코드)를 고치면 세 세트에 다 영향이 간다. 한 세트에만 넣을 동작은 `promptSet`으로 가른다. 자세한 규칙과 돌릴 테스트: `docs/prompt_sets_scaffold_write_v1.md`, 일반 Write 개선 기록: `docs/write_dev_2026-11_v1.md`.
 
+## 연구용 DB 와 배포용 DB (2026-11-30)
+- 연구용은 `backend/.env`의 `test` 데이터베이스(학생·전문가 실험 기록), 배포용은 `backend/.env.deploy`의 `casereport_prod`(회원과 회원 사례)다. 같은 Atlas 클러스터다.
+- 테스트, 스크립트, 화면 확인(`capture_tmp_*`)은 지금처럼 `.env` 기준으로 돈다. **배포용 DB 에 시험 자료를 넣지 않는다.** 배포용을 써야 하는 명령은 `npm run start:deploy`, `npm run admin:create:deploy` 둘뿐이다.
+- `EXPECT_DB_NAME`이 있으면 서버는 그 이름의 데이터베이스가 아닐 때 켜지지 않는다(`db/schema.ts`의 `initDatabase`). 배포용 사용량 기록은 `data/llm_usage_deploy.jsonl`이다(`LLM_USAGE_LOG_FILE`).
+
 ## 연구 자료 보호
 - 학생 V1(S1~S10, S3-1) 기록은 수정·삭제하지 않는다. 고정 연구 사례를 다시 얼리지 않는다(`npm run study:freeze`는 `ALLOW_STUDY_REFREEZE=1` 없이는 막혀 있다). 출처: `docs/study_ai_draft_prompt_provenance_v1.md`.
 - `backend/data/llm_usage.jsonl`은 비용 산정 자료다. 테스트는 가짜 클라이언트(`__setOpenAIClientForTests`) 또는 `LLM_USAGE_LOG_DISABLED=1`로 기록을 끈다.
@@ -27,6 +32,7 @@
 - 이 흐름의 질문·초안·수정 프롬프트는 `prompts/studyWrite_*.ts`(SW-*)이고 실험용 Write 와 함께 쓰는 고정본이다. 고치지 않는다. 일반 Write 에만 다르게 할 동작은 코드에서 `isGeneralWriteFlow()`로 가른다(예: `interview.ts`의 재질문 거르기, 답·지시의 비식별 기준, Word 의 AI 안내 상자와 CARE 체크리스트). 분석 단계(CHAIN1~5, CHAIN3V)는 일반 Write 프롬프트다.
 - 예시 사례는 가상환자 한 건만 준다. 실험용 사례 목록의 전문가 기록은 실제 환자의 익명 기록이라 회원에게 내주지 않는다.
 - 2026-11-30 전에 만든 일반 Write 사례는 옛 화면(`/cases/:id`, 개요 → 섹션 질문 → 최종 원고)으로 열린다. 옛 화면과 그 API 는 그대로 있다.
+- **작업 내역**: 이 흐름에서 바꾸는 요청은 모두 `write_activity_logs` 컬렉션에 한 줄씩 남는다(`studyWrite/activityLog.ts`의 `writeActivityRecorder`, 라우터 맨 앞). 사용자가 보낸 것(답, 지시, 고친 본문)과 AI 결과(새 본문, 질문, 점검 판정, AI 원고 검사)를 함께 담는다. 응답 본문에서 골라 담으므로, 라우트를 새로 만들면 `activityLog.ts`의 `extract`에 그 경로를 넣는다(넣지 않아도 "METHOD 경로"로 요청은 남는다). 응답 뒤에 이어지는 작업의 결과는 `recordWriteActivity`를 직접 부른다(초안 생성이 그렇다).
 - 테스트: `npm run test:auth`가 두 칸이 섞이지 않는지와 접근 권한을 확인한다.
 
 ## 공유 작업 트리

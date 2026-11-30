@@ -11,6 +11,8 @@
     "study:snapshot": "tsx --env-file=.env scripts/buildStudyCaseSnapshot.ts",
     "usage:summary": "tsx scripts/summarizeLlmUsage.ts",
     "admin:create": "tsx --env-file=.env scripts/createAdmin.ts",
+    "start:deploy": "tsx --env-file=.env.deploy src/index.ts",
+    "admin:create:deploy": "tsx --env-file=.env.deploy scripts/createAdmin.ts",
     "eval:scaffold-prompt": "tsx scripts/evalScaffoldPrompt.ts",
     "study:freeze": "tsx scripts/freezeStudyCase.ts",
     "study-write:prepare": "tsx scripts/prepareStudyWriteQuestions.ts",

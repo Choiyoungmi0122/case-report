@@ -25,7 +25,7 @@ async function run() {
   process.env.LLM_USAGE_LOG_DISABLED = '1';
 
   const [
-    { CaseModel, initDatabase },
+    { CaseModel, WriteActivityModel, initDatabase },
     { default: casesRouter },
     { default: researchRouter },
     { default: studyWriteRouter },
@@ -401,11 +401,49 @@ async function run() {
     assert.equal(studyWriteDoc.writeFlow ?? null, null);
     assert.equal(promptSetForCase(studyWriteDoc), 'studyWrite');
 
-    // 관리자 열람: 질의응답 흐름의 질문·답이 보인다
+    // ---------------------------------------------------------------- 작업 내역 (write_activity_logs)
+    // 직접 편집과 실패한 요청도 남는다. 내역은 응답을 보낸 뒤에 저장되므로 잠깐 기다린다.
+    const manualEdit = await alice('PUT', `/write-flow/cases/${caseId}/sections/TITLE/draft`, { draftText: '요통 환자 1례: 증례보고' });
+    assert.equal(manualEdit.status, 200);
+    assert.equal((await alice('POST', `/write-flow/cases/${caseId}/interview/answer`, { questionId: 'no-such-question', answer: 'x' })).status, 400);
+    const waitForActivity = async (filter: Record<string, unknown>, count: number) => {
+      for (let attempt = 0; attempt < 40; attempt += 1) {
+        const rows: any[] = await WriteActivityModel.find(filter).sort({ at: 1 }).lean().exec();
+        if (rows.length >= count) return rows;
+        await new Promise((resolve) => setTimeout(resolve, 50));
+      }
+      return (await WriteActivityModel.find(filter).sort({ at: 1 }).lean().exec()) as any[];
+    };
+    const flowActivity = await waitForActivity({ caseId }, 4);
+    assert.deepEqual(
+      flowActivity.map((item) => item.type),
+      ['interview_start', 'interview_answer', 'manual_edit', 'interview_answer']
+    );
+    assert.ok(flowActivity.every((item) => item.flow === 'general'));
+    assert.equal(flowActivity[1].request.answer, '경과를 보여 주려고 합니다.');
+    assert.match(flowActivity[1].request.question, /증례보고로 쓰려는 이유/);
+    assert.equal(flowActivity[2].sectionId, 'TITLE');
+    assert.equal(flowActivity[2].request.draftText, '요통 환자 1례: 증례보고');
+    assert.equal(flowActivity[2].result.version, 1);
+    assert.equal(flowActivity[3].ok, false);
+    assert.equal(flowActivity[3].status, 400);
+    // 관리자가 막힌 요청(403)은 관문에서 끝나므로 내역에 남지 않는다. 조회(GET)도 남기지 않는다.
+    assert.equal(await WriteActivityModel.countDocuments({ caseId, status: 403 }), 0);
+    // 실험용 경로의 내역은 flow 가 study 다
+    const studyActivity = await waitForActivity({ caseId: 'case_studywrite_authtest' }, 1);
+    assert.deepEqual(studyActivity.map((item) => [item.type, item.flow]), [['interview_start', 'study']]);
+
+    // 관리자 열람: 질의응답 흐름의 질문·답, 초안 버전, 작업 내역이 보인다
     const flowDetail = await admin('GET', `/admin/cases/${caseId}`);
-    assert.equal(flowDetail.data.case.flowStage, 'interview');
+    assert.equal(flowDetail.data.case.flowStage, 'draft');
     assert.equal(flowDetail.data.flow.interview[0].answer, '경과를 보여 주려고 합니다.');
-    assert.equal((await admin('GET', `/admin/cases/${caseId}/docx`)).status, 409, '초안을 만들기 전에는 받을 Word 가 없다');
+    assert.deepEqual(
+      flowDetail.data.flow.draftHistory.map((item: any) => [item.sectionId, item.versions.map((version: any) => version.source)]),
+      [['TITLE', ['manual']]]
+    );
+    assert.equal(flowDetail.data.activity.length, 4);
+    assert.equal(flowDetail.data.activity[2].type, 'manual_edit');
+    assert.equal((await admin('GET', `/admin/cases/${caseId}/docx`)).status, 200, '초안이 있으면 흐름의 Word 를 받는다');
     // 아래의 관리자 열람 확인은 질의응답 흐름을 쓰지 않은 사례(그 전의 일반 Write)를 기준으로 한다.
     await CaseModel.updateOne({ id: caseId }, { $set: { writeFlow: null } }).exec();
     assert.equal((await admin('GET', `/admin/cases/${caseId}`)).data.flow, null);

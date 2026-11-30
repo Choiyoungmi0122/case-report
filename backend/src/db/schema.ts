@@ -211,6 +211,28 @@ const StudyWriteAttachmentSchema = new mongoose.Schema(
 
 export const StudyWriteAttachmentModel = mongoose.model('StudyWriteAttachment', StudyWriteAttachmentSchema);
 
+// Write 작업 내역 (2026-11-30): 질의응답 흐름에서 한 일과 AI 결과를 시간순으로 한 줄씩. studyWrite/activityLog.ts
+const WriteActivitySchema = new mongoose.Schema(
+  {
+    id: { type: String, required: true, unique: true },
+    caseId: { type: String, required: true },
+    /** general: 일반 Write, study: 실험용 Write */
+    flow: { type: String, required: true, enum: ['general', 'study'] },
+    at: { type: Date, required: true, default: Date.now },
+    type: { type: String, required: true },
+    sectionId: { type: String, default: null },
+    ok: { type: Boolean, default: true },
+    status: { type: Number, default: null },
+    error: { type: String, default: null },
+    request: { type: mongoose.Schema.Types.Mixed, default: null },
+    result: { type: mongoose.Schema.Types.Mixed, default: null }
+  },
+  { collection: 'write_activity_logs', minimize: false }
+);
+WriteActivitySchema.index({ caseId: 1, at: 1 });
+
+export const WriteActivityModel = mongoose.model('WriteActivity', WriteActivitySchema);
+
 function formatExperimentCode(mode: 'write' | 'scaffold', number: number): string {
   const prefix = mode === 'scaffold' ? 'SQ' : 'EQ';
   return `${prefix}${String(number).padStart(3, '0')}`;
@@ -295,8 +317,15 @@ async function migrateExperimentCodes(): Promise<void> {
 export async function initDatabase(): Promise<void> {
   try {
     await mongoose.connect(MONGODB_URI);
+    // 배포용 설정(.env.deploy)은 EXPECT_DB_NAME 을 준다. 설정 파일이 잘못 읽혀 연구 DB 에 붙으면 여기서 멈춘다.
+    const databaseName = mongoose.connection.db?.databaseName || '';
+    const expected = String(process.env.EXPECT_DB_NAME || '').trim();
+    if (expected && databaseName !== expected) {
+      await mongoose.disconnect();
+      throw new Error(`EXPECT_DB_NAME 은 "${expected}" 인데 "${databaseName}" 데이터베이스에 연결됐습니다. MONGODB_URI 를 확인하세요.`);
+    }
     await migrateExperimentCodes();
-    console.log('MongoDB connected successfully');
+    console.log(`MongoDB connected successfully (database: ${databaseName})`);
   } catch (error) {
     console.error('MongoDB connection error:', error);
     throw error;

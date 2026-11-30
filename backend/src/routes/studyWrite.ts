@@ -1,6 +1,7 @@
 import express, { Request, Response } from 'express';
 import multer from 'multer';
 import { flowCaseModel, isGeneralWriteFlow } from '../studyWrite/flowVariant';
+import { recordWriteActivity, writeActivityRecorder } from '../studyWrite/activityLog';
 import { inspectRecordFile, MAX_FILE_BYTES } from '../studyWrite/recordImport';
 import {
   addCareInfoAnswer,
@@ -50,6 +51,9 @@ import { buildContentDispositionHeader } from '../utils/unicode';
  */
 const router = express.Router();
 const caseModel = flowCaseModel;
+
+// 바꾸는 요청마다 작업 내역을 한 줄 남긴다 (studyWrite/activityLog.ts). 화면과 사례 상태에는 영향이 없다.
+router.use('/cases/:caseId', writeActivityRecorder);
 const upload = multer({ storage: multer.memoryStorage(), limits: { fileSize: MAX_FILE_BYTES } });
 
 /**
@@ -497,6 +501,20 @@ router.post('/cases/:caseId/drafts/generate', async (req: Request, res: Response
           sectionIds: targets,
           source,
           onSection: async (section) => {
+            // 뒤에서 만든 초안은 응답에 실리지 않으므로 여기서 내역을 남긴다
+            const latestVersion = section.history[section.history.length - 1];
+            void recordWriteActivity({
+              caseId: req.params.caseId,
+              type: 'draft_generated',
+              sectionId: section.sectionId,
+              result: {
+                version: section.version,
+                draftText: section.draftText,
+                source: latestVersion?.source,
+                model: latestVersion?.model,
+                promptVersion: latestVersion?.promptVersion
+              }
+            });
             await serialize(req.params.caseId, async () => {
               const latest = await loadCase(req.params.caseId);
               const state = normalizeStudyWriteState(latest.studyWrite);
@@ -510,6 +528,7 @@ router.post('/cases/:caseId/drafts/generate', async (req: Request, res: Response
             });
           },
           onError: async (sectionId, message) => {
+            void recordWriteActivity({ caseId: req.params.caseId, type: 'draft_generated', sectionId, ok: false, error: message });
             await serialize(req.params.caseId, async () => {
               const latest = await loadCase(req.params.caseId);
               const state = normalizeStudyWriteState(latest.studyWrite);
@@ -1130,6 +1149,7 @@ router.get('/cases/:caseId/manuscript.docx', async (req: Request, res: Response)
         ]
       } as any);
     });
+    void recordWriteActivity({ caseId: caseData.id, type: 'export_docx', result: { bytes: buffer.length, attachments: attachments.length } });
     const fileName = `증례보고_초안_${caseData.experiment_code || caseData.id}.docx`;
     res.setHeader('Content-Type', 'application/vnd.openxmlformats-officedocument.wordprocessingml.document');
     res.setHeader('Content-Disposition', buildContentDispositionHeader(fileName));

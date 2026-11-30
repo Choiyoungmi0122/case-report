@@ -66,6 +66,27 @@ MAIL_FROM=증례보고 작성 도구 <보내는_메일_주소>
   운영(`NODE_ENV=production`)에서는 가입 화면에 "메일 발송 설정이 없다"는 오류가 납니다.
 - Gmail 은 계정 비밀번호가 아니라 2단계 인증을 켠 뒤 만드는 "앱 비밀번호"를 `SMTP_PASS`에 넣습니다.
 
+## 연구용 DB 와 배포용 DB (2026-11-30)
+
+같은 MongoDB Atlas 클러스터에 데이터베이스를 둘로 나눠 씁니다.
+
+| | 연구용 | 배포용 |
+|---|---|---|
+| 데이터베이스 | `test` | `casereport_prod` |
+| 설정 파일 | `backend/.env` | `backend/.env.deploy` |
+| 서버 켜기 | `npm run dev` | `npm run start:deploy` |
+| 관리자 계정 만들기 | `npm run admin:create -- …` | `npm run admin:create:deploy -- …` |
+| 사용량 기록 | `backend/data/llm_usage.jsonl` | `backend/data/llm_usage_deploy.jsonl` |
+| 들어 있는 것 | 학생·전문가 실험 기록, 실험 화면용 사례 | 회원과 회원의 사례 |
+
+- 두 설정 파일 모두 git 에 올라가지 않습니다. `.env.deploy`는 `.env`와 같은 값에 `MONGODB_URI`의 데이터베이스 이름만 다릅니다.
+  OpenAI 키나 메일 설정을 바꾸면 두 파일을 함께 고칩니다.
+- `.env.deploy`에는 `EXPECT_DB_NAME=casereport_prod`가 있습니다. 서버가 다른 데이터베이스에 붙으면 켜지지 않습니다.
+  켜질 때 콘솔에 `MongoDB connected successfully (database: …)`로 붙은 데이터베이스 이름이 나옵니다.
+- 회원 계정은 데이터베이스마다 따로입니다. 배포용에는 관리자 계정을 새로 만들어야 합니다.
+- 다른 서버(Render 등)에 올릴 때는 그 서버의 `MONGODB_URI`에 `.env.deploy`의 값을 넣고 `EXPECT_DB_NAME=casereport_prod`도 함께 넣습니다.
+- 배포용 서버는 `frontend/dist`를 그대로 내보냅니다. 화면을 고쳤으면 `npm run build --prefix frontend`를 먼저 합니다.
+
 ## 회원가입·로그인 (2026-11-30)
 
 - 가입: 이름, 전화번호, 소속(대학), 이메일, 비밀번호 → 이메일로 온 6자리 코드 입력 → **관리자 승인** → 로그인.
@@ -85,6 +106,9 @@ npm run admin:create -- --email 관리자_이메일 --name 이름
 - 일반 Write 는 2026-11-30부터 질의응답 흐름으로 진행합니다: 기록 넣기(직접 입력, xlsx·docx 올리기, 예시 사례 불러오기) →
   질의응답(채팅) → 전체 초안 → 섹션별 채팅 수정(표·그림 올리기) → 최종 원고·Word. 초안은 질의응답이 끝난 뒤에 보입니다.
   실험용 Write 와 같은 화면을 쓰지만 상태는 따로 저장하고(`writeFlow`), 분석은 일반 Write 프롬프트로 돕니다.
+- Write 에서 한 일은 모두 DB 에 남습니다. 초안의 버전별 본문·섹션 채팅·질의응답은 사례 문서에, 그리고 직접 편집·AI 재생성·채팅·CARE 점검·
+  AI 원고 검사·표·그림 변경·Word 내려받기까지 시간순 작업 내역이 `write_activity_logs` 컬렉션에 저장됩니다. 관리자 화면의 사례 상세에서
+  "초안 버전"과 "작업 내역"으로 볼 수 있습니다.
 - 코드 위치: `backend/src/auth/`(회원·세션·메일·사례 접근 관문), `backend/src/routes/auth.ts`, `backend/src/routes/admin.ts`,
   `frontend/src/auth/AuthContext.tsx`, `frontend/src/pages/LoginPage.tsx`·`SignupPage.tsx`·`AdminPage.tsx`. 테스트: `npm run test:auth`.
 

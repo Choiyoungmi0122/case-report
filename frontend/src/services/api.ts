@@ -2251,7 +2251,30 @@ export interface AdminCaseDetail {
     submittedAt: string | null;
     interview: Array<{ roundNo: number; question: string; answer: string; answeredAt: string | null }>;
     sectionChats: Array<{ sectionId: string; entries: Array<{ role: 'user' | 'assistant'; text: string; at: string | null }> }>;
+    /** 초안의 버전별 본문 */
+    draftHistory: Array<{
+      sectionId: string;
+      versions: Array<{
+        version: number;
+        source: string;
+        at: string | null;
+        model: string | null;
+        instruction: string | null;
+        changeSummary: string | null;
+        text: string;
+      }>;
+    }>;
   } | null;
+  /** 작업 내역: 한 일과 AI 결과를 시간순으로 */
+  activity?: Array<{
+    at: string | null;
+    type: string;
+    sectionId: string | null;
+    ok: boolean;
+    error: string | null;
+    request: any;
+    result: any;
+  }>;
   interactions: Array<{
     sectionId: string;
     qnaHistory: Array<{ question: string; answer: string; timestamp: string | null }>;

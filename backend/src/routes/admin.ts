@@ -12,6 +12,7 @@ import { normalizeStudyWriteState } from '../studyWrite/interview';
 import { listAttachments } from '../studyWrite/attachments';
 import { buildStudyWriteManuscriptDocx } from '../studyWrite/manuscriptDocx';
 import { CARE_SECTION_ORDER } from '../studyWrite/careItems';
+import { listWriteActivity } from '../studyWrite/activityLog';
 
 /**
  * 관리자 화면용 API (2026-11-30). 전부 관리자만 부를 수 있다.
@@ -97,6 +98,19 @@ function toFlowDetail(doc: any) {
         answeredAt: question.answeredAt || null
       }))
     ),
+    // 초안의 버전별 본문: 질의응답 반영(answers), 답 수정 뒤 재작성(answers_edited), 채팅 지시(revise), 직접 편집(manual)
+    draftHistory: CARE_SECTION_ORDER.map((sectionId) => ({
+      sectionId: String(sectionId),
+      versions: (state.sections?.[sectionId]?.history || []).map((entry) => ({
+        version: entry.version,
+        source: entry.source,
+        at: entry.at || null,
+        model: entry.model || null,
+        instruction: entry.instruction || null,
+        changeSummary: entry.changeSummary || null,
+        text: entry.text
+      }))
+    })).filter((item) => item.versions.length > 0),
     sectionChats: CARE_SECTION_ORDER.map((sectionId) => ({
       sectionId: String(sectionId),
       entries: (state.sections?.[sectionId]?.chat || []).map((entry) => ({
@@ -221,8 +235,18 @@ router.get('/cases/:caseId', async (req: Request, res: Response) => {
         date: visit?.date || '',
         soapText: visit?.soapText || ''
       })),
-      // 질의응답 흐름(2026-11-30부터의 일반 Write): 질의응답과 섹션별 채팅
+      // 질의응답 흐름(2026-11-30부터의 일반 Write): 질의응답, 섹션별 채팅, 초안 버전
       flow: toFlowDetail(caseData),
+      // 작업 내역: 한 일과 AI 결과를 시간순으로 (studyWrite/activityLog.ts)
+      activity: (await listWriteActivity(caseData.id)).map((item: any) => ({
+        at: item.at ? new Date(item.at).toISOString() : null,
+        type: item.type,
+        sectionId: item.sectionId || null,
+        ok: item.ok !== false,
+        error: item.error || null,
+        request: item.request ?? null,
+        result: item.result ?? null
+      })),
       // 질의응답: 섹션 id 별(공통 질문은 __COMMON__)로, 묻고 답한 순서대로 (그 전의 일반 Write, Scaffold)
       interactions: interactions
         .filter((item) => (item.qnaHistory || []).length > 0)

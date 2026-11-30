@@ -4,6 +4,7 @@ import {
   CaseModel as CaseMongoModel,
   StudyWriteCaseModel,
   StudyWriteAttachmentModel,
+  WriteActivityModel,
   SectionInteractionModel,
   advanceExperimentCounterForCode,
   reserveExperimentCode
@@ -443,9 +444,12 @@ export class CaseModel {
 
   async deleteCase(id: string): Promise<void> {
     await SectionInteractionModel.deleteMany({ caseId: id }).exec();
-    // 회원 사례를 지우면 올린 표·그림도 지운다(환자 사진일 수 있다). 주인 없는 사례(실험 기록)의 첨부는 건드리지 않는다.
+    // 회원 사례를 지우면 올린 표·그림과 작업 내역도 지운다(환자 사진·답변이 들어 있다). 주인 없는 사례(실험 기록)의 것은 건드리지 않는다.
     const owned = await CaseMongoModel.exists({ id, ownerId: { $type: 'string', $ne: '' } });
-    if (owned) await StudyWriteAttachmentModel.deleteMany({ caseId: id }).exec();
+    if (owned) {
+      await StudyWriteAttachmentModel.deleteMany({ caseId: id }).exec();
+      await WriteActivityModel.deleteMany({ caseId: id }).exec();
+    }
     await CaseMongoModel.deleteOne({ id }).exec();
     await StudyWriteCaseModel.deleteOne({ id }).exec();
   }

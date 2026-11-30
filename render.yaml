@@ -19,6 +19,9 @@ services:
         sync: false
       - key: CORS_ORIGIN
         sync: false
+      # 배포용 DB 를 쓰는지 확인 (README 의 "연구용 DB 와 배포용 DB"). 값: casereport_prod
+      - key: EXPECT_DB_NAME
+        sync: false
       # 회원가입 인증 메일 (README 의 "환경 변수")
       - key: SMTP_HOST
         sync: false
