@@ -83,7 +83,7 @@ export default function ModeSelectPage() {
           <section style={cardStyle}>
             <div>
               <div style={tagStyle}>Scaffold</div>
-              <h2 style={{ marginTop: 14, marginBottom: 8, fontSize: 18, color: '#1f2733' }}>Scaffold</h2>
+              <h2 style={{ marginTop: 14, marginBottom: 8, fontSize: 18, color: '#1f2733' }}>Scaffold (교육용)</h2>
               <p style={{ margin: 0, color: '#4b5563', lineHeight: 1.7, fontSize: 14 }}>
                 CARE 구조를 이해하고, 기록 근거와 부족 정보를 확인한 뒤 AI 초안을 단계적으로 검토하는 교육용 모드입니다.
               </p>
@@ -99,7 +99,7 @@ export default function ModeSelectPage() {
               onClick={() => navigate('/scaffold')}
               style={{ ...buttonStyleBase, background: '#2f8055' }}
             >
-              일반 Scaffold 시작
+              Scaffold (교육용) 시작
             </button>
             {isAdmin ? (
             <>
