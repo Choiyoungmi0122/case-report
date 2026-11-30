@@ -74,7 +74,7 @@ MAIL_FROM=증례보고 작성 도구 <보내는_메일_주소>
 |---|---|---|
 | 데이터베이스 | `test` | `casereport_prod` |
 | 설정 파일 | `backend/.env` | `backend/.env.deploy` |
-| 서버 켜기 | `npm run dev` | `npm run start:deploy` |
+| 서버 켜기 | `npm run dev` (5000번 포트) | `npm run start:deploy` (5100번 포트) |
 | 관리자 계정 만들기 | `npm run admin:create -- …` | `npm run admin:create:deploy -- …` |
 | 사용량 기록 | `backend/data/llm_usage.jsonl` | `backend/data/llm_usage_deploy.jsonl` |
 | 들어 있는 것 | 학생·전문가 실험 기록, 실험 화면용 사례 | 회원과 회원의 사례 |
@@ -85,6 +85,8 @@ MAIL_FROM=증례보고 작성 도구 <보내는_메일_주소>
   켜질 때 콘솔에 `MongoDB connected successfully (database: …)`로 붙은 데이터베이스 이름이 나옵니다.
 - 회원 계정은 데이터베이스마다 따로입니다. 배포용에는 관리자 계정을 새로 만들어야 합니다.
 - 다른 서버(Render 등)에 올릴 때는 그 서버의 `MONGODB_URI`에 `.env.deploy`의 값을 넣고 `EXPECT_DB_NAME=casereport_prod`도 함께 넣습니다.
+- 포트를 다르게 둔 것은 두 서버를 함께 켤 수 있게 하고, 외부에 여는 터널이 연구용 서버(5000)를 가리키는 일을 막기 위해서입니다.
+  터널은 5100번에만 겁니다: `tailscale funnel --bg 5100` (끄기: `tailscale funnel reset`).
 - 배포용 서버는 `frontend/dist`를 그대로 내보냅니다. 화면을 고쳤으면 `npm run build --prefix frontend`를 먼저 합니다.
 
 ## 회원가입·로그인 (2026-11-30)

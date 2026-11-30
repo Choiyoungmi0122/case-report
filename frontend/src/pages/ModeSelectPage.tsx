@@ -142,7 +142,7 @@ export default function ModeSelectPage() {
           <section style={cardStyle}>
             <div>
               <div style={tagStyle}>Write</div>
-              <h2 style={{ marginTop: 14, marginBottom: 8, fontSize: 18, color: '#1f2733' }}>Write</h2>
+              <h2 style={{ marginTop: 14, marginBottom: 8, fontSize: 18, color: '#1f2733' }}>Write (초안 작성)</h2>
               <p style={{ margin: 0, color: '#4b5563', lineHeight: 1.7, fontSize: 14 }}>
                 EMR/SOAP 기록을 바탕으로 AI가 증례보고 초안과 최종 원고 작성을 지원하는 작성 모드입니다.
               </p>
@@ -176,7 +176,7 @@ export default function ModeSelectPage() {
               onClick={() => navigate('/write')}
               style={{ ...buttonStyleBase, background: '#2f6ea5' }}
             >
-              Write 시작
+              Write (초안 작성) 시작
             </button>
           </section>
 
